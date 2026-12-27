@@ -24,6 +24,7 @@ _PROFILE_COLUMNS = (
     "extension_paths", "allow_3p_cookies", "search_engine", "capture_preview",
     "restore_session", "transparent_proxy", "portable_cookies", "notes", "user_data_dir",
     "created_at", "updated_at", "sort_order",
+    "browser_version", "singbox_config_id",
 )
 
 _PROFILE_SCHEMA = """
@@ -55,7 +56,9 @@ CREATE TABLE profiles (
     user_data_dir TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    sort_order INTEGER NOT NULL DEFAULT 0
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    browser_version TEXT,
+    singbox_config_id TEXT
 )
 """
 
@@ -99,6 +102,21 @@ def _create_artifacts_table(conn: sqlite3.Connection) -> None:
         )
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_artifacts_profile ON artifacts(profile_id)")
+
+
+def _create_singbox_configs_table(conn: sqlite3.Connection) -> None:
+    """Proxy instances independent of profiles; profiles reference them by id."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS singbox_configs (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            config_json TEXT NOT NULL,
+            local_port INTEGER NOT NULL UNIQUE,
+            auto_start BOOLEAN NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
 
 
 def _rebuild_profiles(conn: sqlite3.Connection, old_columns: set[str]) -> None:
@@ -171,6 +189,7 @@ def init_db():
             conn.execute(_PROFILE_SCHEMA)
             _create_tags_table(conn)
             _create_artifacts_table(conn)
+            _create_singbox_configs_table(conn)
             conn.commit()
             return
         old_columns = {row[1] for row in conn.execute("PRAGMA table_info(profiles)").fetchall()}
@@ -179,6 +198,7 @@ def init_db():
         else:
             _create_tags_table(conn)
         _create_artifacts_table(conn)
+        _create_singbox_configs_table(conn)
         conn.commit()
 
 
@@ -230,6 +250,8 @@ def create_profile(
         "transparent_proxy": fields.get("transparent_proxy", False),
         "portable_cookies": fields.get("portable_cookies", False), "notes": fields.get("notes"),
         "user_data_dir": user_data_dir, "created_at": now, "updated_at": now,
+        "browser_version": fields.get("browser_version"),
+        "singbox_config_id": fields.get("singbox_config_id"),
     }
     with get_db() as conn:
         # New profiles land on top of the manual order (smallest sort_order).
@@ -370,6 +392,135 @@ def duplicate_profile(profile_id: str, *, new_id: str | None = None) -> dict[str
         tags=src.get("tags"),
         **fields,
     )
+
+
+# ── sing-box configs ─────────────────────────────────────────────────────────
+
+
+def new_singbox_id() -> str:
+    return str(uuid.uuid4())
+
+
+def _hydrate_singbox(row: sqlite3.Row) -> dict[str, Any]:
+    data = dict(row)
+    try:
+        data["config"] = json.loads(data.pop("config_json") or "{}")
+    except (TypeError, json.JSONDecodeError):
+        data["config"] = {}
+    data["auto_start"] = bool(data.get("auto_start"))
+    return data
+
+
+def create_singbox_config(
+    name: str,
+    config: dict[str, Any],
+    local_port: int,
+    *,
+    auto_start: bool = False,
+    config_id: str | None = None,
+) -> dict[str, Any]:
+    config_id = config_id or new_singbox_id()
+    now = _now()
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO singbox_configs
+                (id, name, config_json, local_port, auto_start, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                config_id,
+                name,
+                json.dumps(config, ensure_ascii=False),
+                local_port,
+                1 if auto_start else 0,
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+    result = get_singbox_config(config_id)
+    if result is None:
+        raise RuntimeError(f"Created sing-box config {config_id} could not be reloaded")
+    return result
+
+
+def get_singbox_config(config_id: str) -> dict[str, Any] | None:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT * FROM singbox_configs WHERE id = ?", (config_id,)
+        ).fetchone()
+    return _hydrate_singbox(row) if row else None
+
+
+def list_singbox_configs() -> list[dict[str, Any]]:
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM singbox_configs ORDER BY created_at ASC, id ASC"
+        ).fetchall()
+    return [_hydrate_singbox(row) for row in rows]
+
+
+def update_singbox_config(config_id: str, **fields: Any) -> dict[str, Any] | None:
+    if not get_singbox_config(config_id):
+        return None
+    updates: dict[str, Any] = {}
+    if "name" in fields and fields["name"] is not None:
+        updates["name"] = fields["name"]
+    if "local_port" in fields and fields["local_port"] is not None:
+        updates["local_port"] = fields["local_port"]
+    if "auto_start" in fields and fields["auto_start"] is not None:
+        updates["auto_start"] = 1 if fields["auto_start"] else 0
+    if "config" in fields and fields["config"] is not None:
+        updates["config_json"] = json.dumps(fields["config"], ensure_ascii=False)
+    if not updates:
+        return get_singbox_config(config_id)
+    assignments = ", ".join(f"{column} = ?" for column in updates)
+    with get_db() as conn:
+        conn.execute(
+            f"UPDATE singbox_configs SET {assignments}, updated_at = ? WHERE id = ?",
+            [*updates.values(), _now(), config_id],
+        )
+        conn.commit()
+    return get_singbox_config(config_id)
+
+
+def delete_singbox_config(config_id: str) -> bool:
+    with get_db() as conn:
+        cursor = conn.execute(
+            "DELETE FROM singbox_configs WHERE id = ?", (config_id,)
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+def singbox_local_port_used(local_port: int, exclude_id: str | None = None) -> bool:
+    with get_db() as conn:
+        if exclude_id:
+            row = conn.execute(
+                "SELECT 1 FROM singbox_configs WHERE local_port = ? AND id != ?",
+                (local_port, exclude_id),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT 1 FROM singbox_configs WHERE local_port = ?", (local_port,)
+            ).fetchone()
+    return row is not None
+
+
+def singbox_local_ports() -> set[int]:
+    with get_db() as conn:
+        rows = conn.execute("SELECT local_port FROM singbox_configs").fetchall()
+    return {int(row["local_port"]) for row in rows}
+
+
+def profiles_using_singbox(config_id: str) -> list[dict[str, str]]:
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT id, name FROM profiles WHERE singbox_config_id = ? ORDER BY sort_order, created_at",
+            (config_id,),
+        ).fetchall()
+    return [{"id": row["id"], "name": row["name"]} for row in rows]
 
 
 # ── Artifacts ────────────────────────────────────────────────────────────────

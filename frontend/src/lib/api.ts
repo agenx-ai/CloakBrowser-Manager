@@ -44,6 +44,8 @@ export interface Profile {
   transparent_proxy: boolean;
   portable_cookies: boolean;
   notes: string | null;
+  browser_version: string | null;
+  singbox_config_id: string | null;
   user_data_dir: string;
   created_at: string;
   updated_at: string;
@@ -90,6 +92,8 @@ export interface ProfileCreateData {
   portable_cookies?: boolean;
   notes?: string | null;
   tags?: { tag: string; color: string | null }[];
+  browser_version?: string | null;
+  singbox_config_id?: string | null;
 }
 
 export interface LaunchResult {
@@ -145,6 +149,157 @@ export interface ManagerSettings {
 export interface SettingsUpdate {
   license_key?: string | null; // omit = unchanged; "" = clear
   release_channel?: string | null;
+}
+
+
+// ── sing-box ────────────────────────────────────────────────────────────────
+
+export interface SingboxConfig {
+  id: string;
+  name: string;
+  config: Record<string, unknown>;
+  local_port: number;
+  auto_start: boolean;
+  created_at: string;
+  updated_at: string;
+  status: "running" | "stopped";
+  pid: number | null;
+  port: number | null;
+  started_at: string | null;
+  config_path: string;
+  log_path: string;
+  exit_code: number | null;
+  last_error: string | null;
+  binary_available: boolean;
+}
+
+export interface SingboxStatus {
+  binary_available: boolean;
+  binary_path: string | null;
+  running_count: number;
+  configs_total: number;
+}
+
+export interface SingboxLogs {
+  lines: string[];
+  log_path: string;
+}
+
+export interface SingboxConfigCreate {
+  name: string;
+  config: Record<string, unknown>;
+  local_port?: number | null;
+  auto_start?: boolean;
+}
+
+export interface SingboxConfigUpdate {
+  name?: string;
+  config?: Record<string, unknown>;
+  local_port?: number;
+  auto_start?: boolean;
+}
+
+// ── license / kernels ───────────────────────────────────────────────────────
+
+export interface ProvisionState {
+  state: "idle" | "running" | "succeeded" | "failed";
+  step: string | null;
+  progress: number;
+  version: string | null;
+  message: string | null;
+  error: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface ClaimState {
+  status: "idle" | "pending" | "ready" | "has_key" | "expired";
+  link: string | null;
+  created_at: string | null;
+  message: string | null;
+}
+
+export interface LicenseStatus {
+  key_set: boolean;
+  key_masked: string | null;
+  release_channel: string;
+  platform: string;
+  upstream: string;
+  cache_dir: string;
+  release_dir: string;
+  local_pubkey: string | null;
+  local_server: {
+    running: boolean;
+    host: string;
+    port: number;
+    url: string;
+    error: string | null;
+  };
+  active_version: string | null;
+  state_versions: string[];
+  provisioned_versions: string[];
+  installed_versions: string[];
+  claim: ClaimState;
+  provision: ProvisionState;
+}
+
+export interface ClaimPollResult extends ClaimState {
+  key_saved?: boolean;
+  key_masked?: string;
+  provision_started?: boolean;
+  claim?: ClaimState;
+}
+
+export interface KernelProfileRef {
+  id: string;
+  name: string;
+  pinned: boolean;
+  status: "running" | "stopped";
+}
+
+export interface KernelInfo {
+  version: string;
+  kind: "pro" | "keyless";
+  path: string;
+  binary_path: string;
+  installed: boolean;
+  patched: boolean | null;
+  patched_kind: "official" | "local" | "none" | null;
+  pubkey_offset: number | null;
+  patch_error: string | null;
+  restore_available: boolean;
+  has_table_key: boolean;
+  table_verified: boolean;
+  release_ready: boolean;
+  active: boolean;
+  selectable: boolean;
+  provisioned: boolean;
+  in_use: boolean;
+  profiles: KernelProfileRef[];
+}
+
+export interface KernelInventory {
+  platform: string;
+  cache_dir: string;
+  release_dir: string;
+  active_version: string | null;
+  local_pubkey: string | null;
+  local_pubkey_b64: string | null;
+  local_server: LicenseStatus["local_server"];
+  installed_versions: string[];
+  kernels: KernelInfo[];
+}
+
+export interface LatestKernelCheck {
+  version: string;
+  requested_channel: string;
+  resolved_channel: string;
+  fallback: boolean;
+  current: string | null;
+  latest: string;
+  update_available: boolean;
+  installed_versions: string[];
+  provisioned_versions: string[];
 }
 
 export class ApiError extends Error {
@@ -317,4 +472,87 @@ export const api = {
 
   getClipboard: (id: string) =>
     request<{ text: string }>(`/api/profiles/${id}/clipboard`),
+
+  // ── sing-box ──────────────────────────────────────────────────────────────
+
+  getSingboxStatus: () => request<SingboxStatus>("/api/singbox/status"),
+
+  getSingboxTemplate: () =>
+    request<{ config: Record<string, unknown> }>("/api/singbox/template"),
+
+  listSingboxConfigs: () => request<SingboxConfig[]>("/api/singbox/configs"),
+
+  createSingboxConfig: (data: SingboxConfigCreate) =>
+    request<SingboxConfig>("/api/singbox/configs", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  updateSingboxConfig: (id: string, data: SingboxConfigUpdate) =>
+    request<SingboxConfig>(`/api/singbox/configs/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+
+  deleteSingboxConfig: (id: string) =>
+    request<{ ok: boolean }>(`/api/singbox/configs/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+
+  startSingboxConfig: (id: string) =>
+    request<SingboxConfig>(`/api/singbox/configs/${encodeURIComponent(id)}/start`, {
+      method: "POST",
+    }),
+
+  stopSingboxConfig: (id: string) =>
+    request<SingboxConfig>(`/api/singbox/configs/${encodeURIComponent(id)}/stop`, {
+      method: "POST",
+    }),
+
+  restartSingboxConfig: (id: string) =>
+    request<SingboxConfig>(`/api/singbox/configs/${encodeURIComponent(id)}/restart`, {
+      method: "POST",
+    }),
+
+  getSingboxLogs: (id: string, lines = 200) =>
+    request<SingboxLogs>(
+      `/api/singbox/configs/${encodeURIComponent(id)}/logs?lines=${lines}`,
+    ),
+
+  // ── license / kernels ─────────────────────────────────────────────────────
+
+  getLicenseStatus: () => request<LicenseStatus>("/api/license/status"),
+
+  startLicenseClaim: () =>
+    request<ClaimState>("/api/license/claim/start", { method: "POST" }),
+
+  pollLicenseClaim: () =>
+    request<ClaimPollResult>("/api/license/claim/poll", { method: "POST" }),
+
+  getLicenseProvision: () => request<ProvisionState>("/api/license/provision"),
+
+  provisionKernel: (version?: string | null) =>
+    request<{ started: boolean; provision: ProvisionState }>(
+      "/api/license/provision",
+      {
+        method: "POST",
+        body: JSON.stringify(version ? { version } : {}),
+      },
+    ),
+
+  listKernels: () => request<KernelInventory>("/api/kernels"),
+
+  checkLatestKernel: () => request<LatestKernelCheck>("/api/kernels/latest"),
+
+  patchKernel: (version: string) =>
+    request<{ ok: boolean; version: string; active_version: string | null }>(
+      `/api/kernels/${encodeURIComponent(version)}/patch`,
+      { method: "POST" },
+    ),
+
+  restoreKernel: (version: string) =>
+    request<{ ok: boolean; version: string; active_version: string | null }>(
+      `/api/kernels/${encodeURIComponent(version)}/restore`,
+      { method: "POST" },
+    ),
 };

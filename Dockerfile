@@ -51,6 +51,9 @@ RUN pip install --no-cache-dir --only-binary :all: --no-binary proxy-tools --no-
 # Backend code
 COPY backend/ /app/backend/
 
+# Override wrapper modules for local license server URLs and signing keys.
+RUN python -c "import importlib.util, pathlib, shutil; pkg = pathlib.Path(importlib.util.find_spec('cloakbrowser').origin).parent; [shutil.copyfile(f'/app/backend/license/overrides/wrapper-0.7.3/{name}', pkg / name) for name in ('config.py', 'license.py')]"
+
 # Frontend build from stage 1
 COPY --from=frontend-builder /build/dist /app/frontend/dist
 

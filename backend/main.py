@@ -14,6 +14,7 @@ import mimetypes
 import os
 import re
 import signal
+import sqlite3
 import struct
 import zlib
 import shutil
@@ -43,6 +44,15 @@ load_env_file()
 from . import artifacts
 from . import database as db
 from cloakbrowser.license import CloakBrowserLicenseError
+from .license.errors import KernelBusyError, LicenseError, ProvisionBusyError
+from .license.service import LicenseService
+from .singbox import singbox_manager
+from .singbox.config import (
+    SingboxConfigError,
+    normalize_config as normalize_singbox_config,
+    template as singbox_template,
+)
+from .singbox.manager import SingboxError
 
 from .browser_manager import (
     BrowserManager,
@@ -56,18 +66,22 @@ from .models import (
     ArtifactResponse,
     ClipboardRequest,
     LaunchResponse,
+    LicenseStatusResponse,
     LoginRequest,
     ProfileCreate,
     ProfileDuplicateRequest,
     ProfileResponse,
     ProfileStatusResponse,
     ProfileUpdate,
+    ProvisionRequest,
     ProxyTestRequest,
     ProxyTestResponse,
     ReorderRequest,
     RuntimeConfigResponse,
     SettingsResponse,
     SettingsUpdate,
+    SingboxConfigCreate,
+    SingboxConfigUpdate,
     StatusResponse,
     TagResponse,
     UpdateCheckResponse,
@@ -297,6 +311,21 @@ class AuthMiddleware:
 
 # Singleton browser manager
 browser_mgr = BrowserManager(license_key=LICENSE_KEY, release_channel=RELEASE_CHANNEL)
+
+# Local license service + kernel provisioning. Paths follow db.DATA_DIR so the
+# test suite and a user-configured data dir are isolated automatically.
+license_service = LicenseService(lambda: db.DATA_DIR)
+_provision_tasks: set[asyncio.Task] = set()
+
+
+def _after_provision_complete(_state: dict) -> None:
+    try:
+        browser_mgr.resolve_binary_status()
+    except Exception:
+        logger.exception("Could not refresh binary status after provisioning")
+
+
+license_service.set_provision_complete_callback(_after_provision_complete)
 
 # Frontend build directory (React production build). bundle_dir() resolves to
 # the PyInstaller extraction root when frozen, else the manager repo root.
@@ -573,6 +602,9 @@ def _filter_rfb_client_messages(data: bytes) -> bytes:
 async def lifespan(app: FastAPI):
     browser_mgr.vnc.validate_available()
     db.init_db()
+    license_service.reset_provision_state()
+    license_service.start_server()
+    license_service.sync_wrapper_runtime()
     # Repair pass. A crash leaves bytes with no row, and the file-chooser view out of step
     # with the database. The bookmarks file is rebuilt once at the end rather than once per
     # profile, since each rebuild reads the whole profile list.
@@ -583,6 +615,7 @@ async def lifespan(app: FastAPI):
         artifacts.sync_picker_view(profile_id, refresh_bookmarks=False)
     artifacts.refresh_picker_bookmarks()
     await browser_mgr.cleanup_stale()
+    await singbox_manager.recover_auto_start()
     # Resolve tier + pre-download the (Pro) binary before serving launches, so the
     # download never blocks a launch or auto-launch's 60s timeout.
     await asyncio.to_thread(browser_mgr.resolve_binary_status)
@@ -596,6 +629,8 @@ async def lifespan(app: FastAPI):
         browser_mgr._auto_launch_task.cancel()
         await asyncio.gather(browser_mgr._auto_launch_task, return_exceptions=True)
     await browser_mgr.cleanup_all()
+    await singbox_manager.shutdown()
+    license_service.stop_server()
 
 
 app = FastAPI(title="CloakBrowser Manager", lifespan=lifespan)
@@ -680,8 +715,27 @@ async def test_proxy_endpoint(req: ProxyTestRequest):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+def _validate_profile_references(
+    browser_version: str | None,
+    singbox_config_id: str | None,
+    current: dict | None = None,
+) -> None:
+    if current is None or browser_version != current.get("browser_version"):
+        try:
+            license_service.validate_browser_version(browser_version)
+        except LicenseError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if (
+        singbox_config_id is not None
+        and (current is None or singbox_config_id != current.get("singbox_config_id"))
+        and db.get_singbox_config(singbox_config_id) is None
+    ):
+        raise HTTPException(status_code=400, detail="sing-box config not found")
+
+
 @app.post("/api/profiles", response_model=ProfileResponse, status_code=201)
 async def create_profile(req: ProfileCreate):
+    _validate_profile_references(req.browser_version, req.singbox_config_id)
     data = req.model_dump()
     tags = data.pop("tags", None)
     if tags:
@@ -709,6 +763,15 @@ async def get_profile(profile_id: str):
 async def update_profile(profile_id: str, req: ProfileUpdate):
     # Only pass fields that were explicitly set
     data = req.model_dump(exclude_unset=True)
+    if "browser_version" in data or "singbox_config_id" in data:
+        current = db.get_profile(profile_id)
+        if not current:
+            raise HTTPException(status_code=404, detail="Profile not found")
+        _validate_profile_references(
+            data.get("browser_version", current.get("browser_version")),
+            data.get("singbox_config_id", current.get("singbox_config_id")),
+            current=current,
+        )
     tags = data.pop("tags", None)
     if tags is not None:
         data["tags"] = [t.model_dump() if hasattr(t, "model_dump") else t for t in tags]
@@ -1363,6 +1426,7 @@ async def update_settings(payload: SettingsUpdate):
         browser_mgr.release_channel = channel
 
     save_settings(stored)
+    license_service.sync_wrapper_runtime()
     await asyncio.to_thread(browser_mgr.resolve_binary_status)
     return await get_system_status()
 
@@ -1903,6 +1967,317 @@ async def cdp_page_proxy(websocket: WebSocket, profile_id: str, path: str):
     target_url = f"ws://127.0.0.1:{running.cdp_port}/devtools/{path}"
     if await _proxy_cdp_websocket(websocket, target_url, f"CDP page proxy [{profile_id}]"):
         browser_mgr.cdp_client_detached(running)
+
+
+
+# ── Local license / kernel / sing-box management ─────────────────────────────
+
+
+def _profiles_with_status() -> list[dict]:
+    profiles = []
+    for profile in db.list_profiles():
+        item = dict(profile)
+        item["status"] = browser_mgr.get_status(profile["id"])["status"]
+        profiles.append(item)
+    return profiles
+
+
+def _license_status_payload() -> LicenseStatusResponse:
+    snapshot = license_service.status()
+    return LicenseStatusResponse(
+        key_set=bool(browser_mgr.license_key),
+        key_masked=_mask_key(browser_mgr.license_key),
+        release_channel=(browser_mgr.release_channel or "stable"),
+        **snapshot,
+    )
+
+
+def _save_claimed_license_key(key: str) -> None:
+    stored = load_settings()
+    stored["license_key"] = key
+    save_settings(stored)
+    browser_mgr.license_key = key
+    license_service.sync_wrapper_runtime()
+
+
+def _start_provision_task(version: str | None = None) -> bool:
+    if license_service.is_provisioning:
+        return False
+    if not browser_mgr.license_key:
+        raise HTTPException(status_code=400, detail="Set a license key before provisioning")
+    license_service.mark_provision_starting(version)
+    task = asyncio.create_task(
+        asyncio.to_thread(
+            license_service.provision,
+            version,
+            browser_mgr.license_key,
+            browser_mgr.release_channel,
+        )
+    )
+    _provision_tasks.add(task)
+    task.add_done_callback(_provision_tasks.discard)
+    return True
+
+
+@app.get("/api/license/status", response_model=LicenseStatusResponse)
+async def get_license_status():
+    return _license_status_payload()
+
+
+@app.post("/api/license/claim/start")
+async def start_license_claim():
+    return license_service.start_claim()
+
+
+@app.post("/api/license/claim/poll")
+async def poll_license_claim():
+    result = license_service.poll_claim()
+    if result.get("key"):
+        key = result.pop("key")
+        _save_claimed_license_key(key)
+        license_service.confirm_claim()
+        result["key_saved"] = True
+        result["key_masked"] = _mask_key(key)
+        result["claim"] = license_service.claim_status()
+        if not license_service.provisioned_versions() and not license_service.is_provisioning:
+            _start_provision_task(None)
+            result["provision_started"] = True
+    return result
+
+
+@app.get("/api/license/provision")
+async def get_license_provision():
+    return license_service.get_provision_state()
+
+
+@app.post("/api/license/provision", status_code=202)
+async def start_license_provision(req: ProvisionRequest | None = None):
+    version = (req.version or "").strip() if req and req.version else None
+    if version and not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3,4}", version):
+        raise HTTPException(status_code=400, detail="invalid kernel version")
+    if license_service.is_provisioning:
+        raise HTTPException(status_code=409, detail="kernel provisioning is already running")
+    started = _start_provision_task(version or None)
+    return {"started": started, "provision": license_service.get_provision_state()}
+
+
+@app.get("/api/kernels")
+async def list_kernels():
+    return license_service.kernel_inventory(_profiles_with_status())
+
+
+@app.get("/api/kernels/latest")
+async def check_latest_kernel():
+    try:
+        return await asyncio.to_thread(
+            license_service.check_latest,
+            browser_mgr.license_key,
+            browser_mgr.release_channel,
+        )
+    except LicenseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/kernels/provision", status_code=202)
+async def provision_kernel(req: ProvisionRequest | None = None):
+    version = (req.version or "").strip() if req and req.version else None
+    if version and not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3,4}", version):
+        raise HTTPException(status_code=400, detail="invalid kernel version")
+    if license_service.is_provisioning:
+        raise HTTPException(status_code=409, detail="kernel provisioning is already running")
+    started = _start_provision_task(version or None)
+    return {"started": started, "provision": license_service.get_provision_state()}
+
+
+@app.post("/api/kernels/{version}/patch")
+async def patch_kernel(version: str):
+    try:
+        return await asyncio.to_thread(license_service.patch_version, version)
+    except (ProvisionBusyError, KernelBusyError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except LicenseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/kernels/{version}/restore")
+async def restore_kernel(version: str):
+    try:
+        return await asyncio.to_thread(
+            license_service.restore_version, version, _profiles_with_status()
+        )
+    except (ProvisionBusyError, KernelBusyError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except LicenseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ── sing-box configs / process instances ────────────────────────────────────
+
+
+def _require_singbox_config(config_id: str) -> dict:
+    row = db.get_singbox_config(config_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="sing-box config not found")
+    return row
+
+
+def _singbox_response(row: dict) -> dict:
+    runtime = singbox_manager.status(row["id"])
+    return {
+        **row,
+        **runtime,
+        "binary_available": singbox_manager.binary_available(),
+    }
+
+
+def _validate_singbox_port(local_port: int, exclude_id: str | None = None) -> None:
+    if isinstance(local_port, bool) or not isinstance(local_port, int) or not (1 <= local_port <= 65535):
+        raise HTTPException(status_code=400, detail="local_port must be between 1 and 65535")
+    if local_port in (8080, 18081):
+        raise HTTPException(status_code=400, detail=f"local port {local_port} is reserved by Manager")
+    if db.singbox_local_port_used(local_port, exclude_id=exclude_id):
+        raise HTTPException(
+            status_code=409,
+            detail=f"local port {local_port} is already assigned to another sing-box config",
+        )
+
+
+@app.get("/api/singbox/status")
+async def get_singbox_status():
+    configs = db.list_singbox_configs()
+    running = sum(1 for row in configs if singbox_manager.status(row["id"])["status"] == "running")
+    return {
+        "binary_available": singbox_manager.binary_available(),
+        "binary_path": singbox_manager.binary_path(),
+        "running_count": running,
+        "configs_total": len(configs),
+    }
+
+
+@app.get("/api/singbox/template")
+async def get_singbox_template():
+    return {"config": singbox_template()}
+
+
+@app.get("/api/singbox/configs")
+async def list_singbox_configs():
+    return [_singbox_response(row) for row in db.list_singbox_configs()]
+
+
+@app.post("/api/singbox/configs", status_code=201)
+async def create_singbox_config(req: SingboxConfigCreate):
+    if req.local_port is None:
+        local_port = singbox_manager.allocate_local_port(db.singbox_local_ports())
+    else:
+        local_port = req.local_port
+    _validate_singbox_port(local_port)
+    try:
+        normalized = normalize_singbox_config(req.config, local_port)
+    except SingboxConfigError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        row = db.create_singbox_config(
+            req.name, normalized, local_port, auto_start=req.auto_start
+        )
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="local port is already in use") from exc
+    return _singbox_response(row)
+
+
+@app.get("/api/singbox/configs/{config_id}")
+async def get_singbox_config(config_id: str):
+    return _singbox_response(_require_singbox_config(config_id))
+
+
+@app.put("/api/singbox/configs/{config_id}")
+async def update_singbox_config(config_id: str, req: SingboxConfigUpdate):
+    row = _require_singbox_config(config_id)
+    running = singbox_manager.status(config_id)["status"] == "running"
+    touches_runtime = req.config is not None or req.local_port is not None
+    if running and touches_runtime:
+        raise HTTPException(
+            status_code=409,
+            detail="Stop the sing-box instance before changing its config or local port",
+        )
+    new_port = req.local_port if req.local_port is not None else row["local_port"]
+    if req.local_port is not None:
+        _validate_singbox_port(new_port, exclude_id=config_id)
+    updates: dict = {}
+    if req.name is not None:
+        updates["name"] = req.name
+    if req.auto_start is not None:
+        updates["auto_start"] = req.auto_start
+    if req.config is not None or req.local_port is not None:
+        base_config = req.config if req.config is not None else row["config"]
+        try:
+            normalized = normalize_singbox_config(base_config, new_port)
+        except SingboxConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        updates["config"] = normalized
+        updates["local_port"] = new_port
+    try:
+        updated = db.update_singbox_config(config_id, **updates)
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="local port is already in use") from exc
+    if updated is None:
+        raise HTTPException(status_code=404, detail="sing-box config not found")
+    return _singbox_response(updated)
+
+
+@app.delete("/api/singbox/configs/{config_id}")
+async def delete_singbox_config(config_id: str):
+    row = _require_singbox_config(config_id)
+    refs = db.profiles_using_singbox(config_id)
+    if refs:
+        names = ", ".join(ref["name"] for ref in refs)
+        raise HTTPException(
+            status_code=409,
+            detail=f"sing-box config is used by profile(s): {names}",
+        )
+    if singbox_manager.status(config_id)["status"] == "running":
+        await singbox_manager.stop(config_id)
+    db.delete_singbox_config(config_id)
+    return {"ok": True}
+
+
+@app.post("/api/singbox/configs/{config_id}/start")
+async def start_singbox_config(config_id: str):
+    row = _require_singbox_config(config_id)
+    if not singbox_manager.binary_available():
+        raise HTTPException(status_code=400, detail="sing-box binary not found; install sing-box or set SINGBOX_BINARY")
+    try:
+        await singbox_manager.start(config_id, row=row)
+    except SingboxError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _singbox_response(db.get_singbox_config(config_id) or row)
+
+
+@app.post("/api/singbox/configs/{config_id}/stop")
+async def stop_singbox_config(config_id: str):
+    row = _require_singbox_config(config_id)
+    await singbox_manager.stop(config_id)
+    return _singbox_response(row)
+
+
+@app.post("/api/singbox/configs/{config_id}/restart")
+async def restart_singbox_config(config_id: str):
+    row = _require_singbox_config(config_id)
+    if not singbox_manager.binary_available():
+        raise HTTPException(status_code=400, detail="sing-box binary not found; install sing-box or set SINGBOX_BINARY")
+    try:
+        await singbox_manager.restart(config_id, row=row)
+    except SingboxError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _singbox_response(db.get_singbox_config(config_id) or row)
+
+
+@app.get("/api/singbox/configs/{config_id}/logs")
+async def get_singbox_logs(config_id: str, lines: int = 200):
+    _require_singbox_config(config_id)
+    return {
+        "lines": singbox_manager.logs(config_id, lines=lines),
+        "log_path": str(singbox_manager.log_path(config_id)),
+    }
 
 
 # ── Static Frontend ───────────────────────────────────────────────────────────

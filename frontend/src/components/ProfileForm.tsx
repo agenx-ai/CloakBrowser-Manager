@@ -3,9 +3,11 @@ import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../lib/api";
 import type {
   HostOS,
+  KernelInfo,
   Profile,
   ProfileCreateData,
   ProxyTestResult,
+  SingboxConfig,
   ViewerMode,
 } from "../lib/api";
 
@@ -18,6 +20,8 @@ interface ProfileFormProps {
   onReset?: () => Promise<void>;
   onDuplicate?: (includeBrowserState: boolean) => Promise<void>;
   onCancel: () => void;
+  singboxConfigs?: SingboxConfig[];
+  kernels?: KernelInfo[];
 }
 
 const RESOLUTION_PRESETS: Record<string, { width: number; height: number }> = {
@@ -40,7 +44,18 @@ const TAG_COLORS = [
   "#ec4899", // pink
 ];
 
-export function ProfileForm({ profile, hostOs, viewerMode, onSave, onDelete, onReset, onDuplicate, onCancel }: ProfileFormProps) {
+export function ProfileForm({
+  profile,
+  hostOs,
+  viewerMode,
+  onSave,
+  onDelete,
+  onReset,
+  onDuplicate,
+  onCancel,
+  singboxConfigs = [],
+  kernels = [],
+}: ProfileFormProps) {
   const isEdit = profile !== null;
 
   const [form, setForm] = useState<ProfileCreateData>({
@@ -62,6 +77,8 @@ export function ProfileForm({ profile, hostOs, viewerMode, onSave, onDelete, onR
     extension_paths: [],
     launch_args: [],
     tags: [],
+    browser_version: null,
+    singbox_config_id: null,
   });
 
   const [previewError, setPreviewError] = useState(false);
@@ -116,6 +133,8 @@ export function ProfileForm({ profile, hostOs, viewerMode, onSave, onDelete, onR
         launch_args: profile.launch_args ?? [],
         notes: profile.notes,
         tags: profile.tags ?? [],
+        browser_version: profile.browser_version ?? null,
+        singbox_config_id: profile.singbox_config_id ?? null,
       });
     }
     // Re-fetch the preview for the newly selected profile (bust the cache).
@@ -237,6 +256,14 @@ export function ProfileForm({ profile, hostOs, viewerMode, onSave, onDelete, onR
   const currentResolution = Object.entries(RESOLUTION_PRESETS).find(
     ([, v]) => v.width === form.screen_width && v.height === form.screen_height,
   )?.[0] ?? "custom";
+
+  const usingSingbox = Boolean(form.singbox_config_id);
+  const selectableKernels = kernels.filter(
+    (kernel) => kernel.kind === "pro" && kernel.selectable,
+  );
+  const hasCurrentKernelOption =
+    Boolean(form.browser_version) &&
+    !selectableKernels.some((kernel) => kernel.version === form.browser_version);
 
   const addTag = () => {
     const tag = tagInput.trim();
@@ -441,6 +468,34 @@ export function ProfileForm({ profile, hostOs, viewerMode, onSave, onDelete, onR
                 </button>
               </div>
             </div>
+
+            <div className="col-span-2">
+              <label className="label">Kernel version</label>
+              <select
+                className="input"
+                value={form.browser_version ?? ""}
+                onChange={(e) => set("browser_version", e.target.value || null)}
+              >
+                <option value="">
+                  Auto (active kernel{kernels.find((k) => k.active)?.version ? ` ${kernels.find((k) => k.active)!.version}` : ""})
+                </option>
+                {hasCurrentKernelOption && (
+                  <option value={form.browser_version ?? ""}>
+                    {form.browser_version} (keep current)
+                  </option>
+                )}
+                {selectableKernels.map((kernel) => (
+                  <option key={kernel.version} value={kernel.version}>
+                    {kernel.version}
+                    {kernel.active ? " (active)" : ""}
+                  </option>
+                ))}
+              </select>
+              <p className="text-xs text-gray-500 mt-1">
+                Auto uses the active Pro kernel. Only provisioned Pro kernels can
+                be pinned; manage them on the Kernels page.
+              </p>
+            </div>
           </div>
         </section>
 
@@ -449,22 +504,55 @@ export function ProfileForm({ profile, hostOs, viewerMode, onSave, onDelete, onR
           <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-3">Network</h3>
           <div className="space-y-3">
             <div>
+              <label className="label">sing-box config</label>
+              <select
+                className="input"
+                value={form.singbox_config_id ?? ""}
+                onChange={(e) => {
+                  set("singbox_config_id", e.target.value || null);
+                  setProxyTest(null);
+                }}
+              >
+                <option value="">None (use proxy below)</option>
+                {form.singbox_config_id &&
+                  !singboxConfigs.some((c) => c.id === form.singbox_config_id) && (
+                    <option value={form.singbox_config_id}>
+                      {form.singbox_config_id} (unavailable)
+                    </option>
+                  )}
+                {singboxConfigs.map((config) => (
+                  <option key={config.id} value={config.id}>
+                    {config.name} · 127.0.0.1:{config.local_port} ({config.status})
+                  </option>
+                ))}
+              </select>
+              <p className="text-xs text-gray-500 mt-1">
+                Profiles associated with a sing-box config launch through its
+                local mixed proxy port; multiple profiles can share one config.
+              </p>
+            </div>
+            <div>
               <label className="label">Proxy</label>
               <div className="flex gap-2">
                 <input
                   className="input flex-1"
                   value={form.proxy ?? ""}
+                  disabled={usingSingbox}
                   onChange={(e) => {
                     set("proxy", e.target.value || null);
                     setProxyTest(null);
                   }}
-                  placeholder="http://user:pass@host:port"
+                  placeholder={
+                    usingSingbox
+                      ? "Ignored while a sing-box config is selected"
+                      : "http://user:pass@host:port"
+                  }
                 />
                 <button
                   type="button"
                   className="btn-secondary text-xs whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-1.5"
                   onClick={handleTestProxy}
-                  disabled={!form.proxy || testingProxy}
+                  disabled={usingSingbox || !form.proxy || testingProxy}
                 >
                   {testingProxy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   Test

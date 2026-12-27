@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -36,6 +36,10 @@ class ProfileCreate(BaseModel):
     portable_cookies: bool = False
     notes: str | None = None
     tags: list[TagCreate] | None = None
+    # Exact installed/provisioned Pro kernel version, or None for the active one.
+    browser_version: str | None = None
+    # sing-box config instance whose local mixed inbound carries this profile.
+    singbox_config_id: str | None = None
 
 
 class ProfileUpdate(BaseModel):
@@ -65,6 +69,8 @@ class ProfileUpdate(BaseModel):
     portable_cookies: bool | None = None
     notes: str | None = Field(default=None)
     tags: list[TagCreate] | None = None
+    browser_version: str | None = None
+    singbox_config_id: str | None = None
 
     @field_validator("gpu_family", "search_engine", mode="before")
     @classmethod
@@ -143,6 +149,8 @@ class ProfileResponse(BaseModel):
     transparent_proxy: bool = False
     portable_cookies: bool = False
     notes: str | None = None
+    browser_version: str | None = None
+    singbox_config_id: str | None = None
     user_data_dir: str
     created_at: str
     updated_at: str
@@ -234,3 +242,69 @@ class ProxyTestResponse(BaseModel):
 
 class LoginRequest(BaseModel):
     token: str
+
+
+# ── sing-box ─────────────────────────────────────────────────────────────────
+
+
+class SingboxConfigCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    config: dict[str, Any]
+    local_port: int | None = None
+    auto_start: bool = False
+
+    @field_validator("name")
+    @classmethod
+    def name_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("name is required")
+        return value
+
+
+class SingboxConfigUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = None
+    config: dict[str, Any] | None = None
+    local_port: int | None = None
+    auto_start: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def name_not_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        value = value.strip()
+        if not value:
+            raise ValueError("name cannot be empty")
+        return value
+
+
+# ── license / kernels ────────────────────────────────────────────────────────
+
+
+class ProvisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: str | None = None
+
+
+class LicenseStatusResponse(BaseModel):
+    key_set: bool = False
+    key_masked: str | None = None
+    release_channel: str = "stable"
+    platform: str
+    upstream: str
+    cache_dir: str
+    release_dir: str
+    local_pubkey: str | None = None
+    local_server: dict[str, Any]
+    active_version: str | None = None
+    state_versions: list[str] = Field(default_factory=list)
+    provisioned_versions: list[str] = Field(default_factory=list)
+    installed_versions: list[str] = Field(default_factory=list)
+    claim: dict[str, Any]
+    provision: dict[str, Any]

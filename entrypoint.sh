@@ -2,12 +2,19 @@
 set -e
 
 # Initialize data directories
-mkdir -p /data/profiles
+export CLOAKBROWSER_LICENSE_ROOT="${CLOAKBROWSER_LICENSE_ROOT:-/data/cloak-license}"
+export CLOAKBROWSER_LICENSE_STATE_FILE="${CLOAKBROWSER_LICENSE_STATE_FILE:-${CLOAKBROWSER_LICENSE_ROOT}/state.json}"
+export CLOAKBROWSER_CACHE_DIR="${CLOAKBROWSER_CACHE_DIR:-/data/cache}"
+LOCAL_LICENSE_PORT="${CLOAKBROWSER_LOCAL_LICENSE_PORT:-18081}"
+export CLOAKBROWSER_LICENSE_API="${CLOAKBROWSER_LICENSE_API:-http://127.0.0.1:${LOCAL_LICENSE_PORT}}"
+
+mkdir -p /data/profiles "${CLOAKBROWSER_CACHE_DIR}" "${CLOAKBROWSER_LICENSE_ROOT}"
 
 # Kill stale processes from previous container runs
 pkill -f 'Xvnc :[0-9]' 2>/dev/null || true
 pkill -f 'cloakbrowser.*chrome' 2>/dev/null || true
 pkill -f 'chromium.*fingerprint' 2>/dev/null || true
+pkill -f 'sing-box run' 2>/dev/null || true
 pkill -f xclip 2>/dev/null || true
 
 # Clean Chrome lock files left on the persistent volume

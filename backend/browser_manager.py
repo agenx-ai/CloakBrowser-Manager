@@ -349,6 +349,26 @@ class BrowserManager:
                 exc_info=True,
             )
 
+    async def _resolve_profile_proxy(self, profile: dict[str, Any]) -> str | None:
+        """Return the proxy URL a launch should use.
+
+        A profile associated with a sing-box config uses that config's local
+        mixed inbound (starting its process on demand); otherwise the profile's
+        own proxy field is used.
+        """
+        singbox_config_id = profile.get("singbox_config_id")
+        if singbox_config_id:
+            from .singbox import singbox_manager
+
+            try:
+                port = await singbox_manager.ensure_running(singbox_config_id)
+            except Exception as exc:
+                raise ValueError(
+                    f"sing-box config {singbox_config_id} is unavailable: {exc}"
+                ) from exc
+            return f"socks5://127.0.0.1:{port}"
+        return profile.get("proxy") or None
+
     async def launch(self, profile: dict[str, Any]) -> RunningProfile:
         """Launch a browser instance using the configured host runtime."""
         profile_id = profile["id"]
@@ -429,7 +449,7 @@ class BrowserManager:
             if profile.get("restore_session", True):
                 extra_args.append("--restore-last-session")
 
-            raw_proxy = profile.get("proxy") or None
+            raw_proxy = await self._resolve_profile_proxy(profile)
             proxy = _normalize_proxy(raw_proxy) if raw_proxy else None
             if proxy:
                 _validate_proxy(proxy)
@@ -451,6 +471,9 @@ class BrowserManager:
                 "license_key": self.license_key,
                 "release_channel": self.release_channel,
             }
+            browser_version = profile.get("browser_version")
+            if browser_version:
+                launch_options["browser_version"] = browser_version
             if display is not None:
                 # No viewport: the wrapper maximizes the window to the profile's
                 # screen, so the page size comes from the real window chrome.

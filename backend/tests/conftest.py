@@ -12,6 +12,8 @@ import pytest
 
 # TestClient sends Host: testserver; main.py reads ALLOWED_HOSTS at import.
 os.environ.setdefault("ALLOWED_HOSTS", "testserver")
+# Bind the embedded local license server to an ephemeral loopback port in tests.
+os.environ.setdefault("CLOAKBROWSER_LOCAL_LICENSE_PORT", "0")
 
 # ---------------------------------------------------------------------------
 # Mock cloakbrowser BEFORE any backend module is imported.
