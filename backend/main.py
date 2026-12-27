@@ -188,9 +188,9 @@ def _check_auth(scope: Scope) -> bool:
 
 
 def _is_https(request: Request) -> bool:
-    """Check if the original client connection was HTTPS (via reverse proxy header)."""
+    """Check if the client connection is HTTPS (direct TLS or reverse proxy header)."""
     proto = request.headers.get("x-forwarded-proto", "")
-    return "https" in proto
+    return "https" in proto.lower() or request.url.scheme == "https"
 
 
 async def _check_websocket_origin(websocket: WebSocket) -> bool:

@@ -577,6 +577,24 @@ def test_cdp_json_version_rewrites_ws_url(app_client: TestClient):
     main.browser_mgr.running.pop(pid, None)
 
 
+def test_is_https_detects_direct_tls():
+    from starlette.requests import Request
+
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/",
+            "headers": [],
+            "scheme": "https",
+            "server": ("testserver", 443),
+            "root_path": "",
+            "query_string": b"",
+        }
+    )
+    assert main._is_https(request) is True
+
+
 def test_cdp_json_version_uses_wss_behind_https(app_client: TestClient):
     """X-Forwarded-Proto: https should produce wss:// URLs."""
     create = app_client.post("/api/profiles", json={"name": "CdpWss"})
