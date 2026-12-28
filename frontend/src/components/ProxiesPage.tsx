@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  type ProxyNode,
   type SingboxConfig,
   type SingboxConfigCreate,
   type SingboxConfigUpdate,
@@ -53,7 +54,6 @@ function formatStartedAt(value: string | null): string {
 export function ProxiesPage({ onChanged }: ProxiesPageProps) {
   const [configs, setConfigs] = useState<SingboxConfig[]>([]);
   const [status, setStatus] = useState<SingboxStatus | null>(null);
-  const [template, setTemplate] = useState<Record<string, unknown> | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -82,13 +82,6 @@ export function ProxiesPage({ onChanged }: ProxiesPageProps) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
-
-  useEffect(() => {
-    api
-      .getSingboxTemplate()
-      .then((res) => setTemplate(res.config))
-      .catch((err) => setError(errorMessage(err, "Failed to load VLESS template")));
-  }, []);
 
   const runAction = async (
     config: SingboxConfig,
@@ -142,9 +135,7 @@ export function ProxiesPage({ onChanged }: ProxiesPageProps) {
           <button
             type="button"
             onClick={() => setEditor({ mode: "create", config: null })}
-            disabled={!template}
             className="btn-primary flex items-center gap-1.5"
-            title={template ? undefined : "Loading VLESS template..."}
           >
             <Plus className="h-3.5 w-3.5" />
             New config
@@ -197,7 +188,6 @@ export function ProxiesPage({ onChanged }: ProxiesPageProps) {
           <button
             type="button"
             onClick={() => setEditor({ mode: "create", config: null })}
-            disabled={!template}
             className="btn-primary mt-4"
           >
             New config
@@ -342,7 +332,6 @@ export function ProxiesPage({ onChanged }: ProxiesPageProps) {
           key={editor.config?.id ?? "new"}
           mode={editor.mode}
           initial={editor.config}
-          template={template}
           onClose={() => setEditor(null)}
           onSaved={async () => {
             setEditor(null);
@@ -362,7 +351,6 @@ export function ProxiesPage({ onChanged }: ProxiesPageProps) {
 interface ConfigEditorProps {
   mode: "create" | "edit";
   initial: SingboxConfig | null;
-  template: Record<string, unknown> | null;
   onClose: () => void;
   onSaved: () => void | Promise<void>;
 }
@@ -370,7 +358,6 @@ interface ConfigEditorProps {
 function ConfigEditor({
   mode,
   initial,
-  template,
   onClose,
   onSaved,
 }: ConfigEditorProps) {
@@ -379,11 +366,29 @@ function ConfigEditor({
     initial ? String(initial.local_port) : "",
   );
   const [autoStart, setAutoStart] = useState(initial?.auto_start ?? false);
-  const [configText, setConfigText] = useState(
-    JSON.stringify(initial?.config ?? template ?? {}, null, 2),
-  );
+  const [urlInput, setUrlInput] = useState(initial?.url ?? "");
+  const [preview, setPreview] = useState<ProxyNode | null>(null);
+  const [parsing, setParsing] = useState(false);
+  const [parseError, setParseError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const handleParse = async () => {
+    setParseError(null);
+    setPreview(null);
+    if (!urlInput.trim()) {
+      setParseError("Proxy URL is required");
+      return;
+    }
+    setParsing(true);
+    try {
+      setPreview(await api.parseSingboxProxyUrl(urlInput.trim()));
+    } catch (err) {
+      setParseError(errorMessage(err, "Failed to parse proxy URL"));
+    } finally {
+      setParsing(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -397,18 +402,9 @@ function ConfigEditor({
       setError("Local port is required when editing");
       return;
     }
-
-    let config: Record<string, unknown>;
-    try {
-      const parsed: unknown = JSON.parse(configText);
-      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-        throw new Error("Config must be a JSON object");
-      }
-      config = parsed as Record<string, unknown>;
-    } catch (err) {
-      setError(
-        `Invalid JSON: ${err instanceof Error ? err.message : "parse error"}`,
-      );
+    const url = urlInput.trim();
+    if (!url) {
+      setError("Proxy URL is required");
       return;
     }
 
@@ -432,7 +428,7 @@ function ConfigEditor({
       if (mode === "create") {
         const payload: SingboxConfigCreate = {
           name: trimmedName,
-          config,
+          url,
           auto_start: autoStart,
         };
         if (port !== null) payload.local_port = port;
@@ -440,7 +436,7 @@ function ConfigEditor({
       } else if (initial) {
         const payload: SingboxConfigUpdate = {
           name: trimmedName,
-          config,
+          url,
           auto_start: autoStart,
         };
         if (port !== null) payload.local_port = port;
@@ -515,19 +511,87 @@ function ConfigEditor({
             </label>
 
             <div>
-              <label className="label">Config JSON</label>
+              <label className="label">Proxy URL</label>
               <textarea
-                className="input min-h-[300px] resize-y font-mono text-xs leading-relaxed"
+                className="input min-h-[96px] resize-y font-mono text-xs leading-relaxed"
                 spellCheck={false}
-                value={configText}
-                onChange={(e) => setConfigText(e.target.value)}
+                value={urlInput}
+                onChange={(e) => {
+                  setUrlInput(e.target.value);
+                  setPreview(null);
+                  setParseError(null);
+                }}
+                placeholder="vless://uuid@server:443?type=ws&security=reality&pbk=... / socks5://user:pass@server:1080 / http://server:8080"
               />
+              <div className="mt-2 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleParse()}
+                  disabled={parsing || !urlInput.trim()}
+                  className="btn-secondary flex items-center gap-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {parsing && <Loader2 className="h-3 w-3 animate-spin" />}
+                  Parse &amp; preview
+                </button>
+                {parseError && (
+                  <span className="text-xs text-red-400">{parseError}</span>
+                )}
+              </div>
               <p className="mt-1 text-xs text-gray-500">
-                Outbounds and routing are used as-is. Manager adds the local
-                mixed inbound (<code>manager-in</code>) and routes unmatched
-                traffic to the first outbound.
+                Supports <code>vless://</code>, <code>socks5://</code> and{" "}
+                <code>http://</code> share URLs. Manager adds the local mixed
+                inbound (<code>manager-in</code>) and routes unmatched traffic
+                through this proxy.
               </p>
             </div>
+
+            {preview && (
+              <div className="grid grid-cols-2 gap-x-4 gap-y-1 rounded-md border border-border px-3 py-2 text-xs">
+                <PreviewRow label="Protocol" value={preview.protocol} />
+                <PreviewRow label="Server" value={preview.host} />
+                <PreviewRow label="Port" value={String(preview.port)} />
+                {preview.protocol === "vless" ? (
+                  <>
+                    <PreviewRow label="UUID" value={preview.uuid} />
+                    <PreviewRow
+                      label="Transport"
+                      value={preview.transport || "tcp"}
+                    />
+                    <PreviewRow
+                      label="Security"
+                      value={preview.security || "none"}
+                    />
+                    {preview.flow && (
+                      <PreviewRow label="Flow" value={preview.flow} />
+                    )}
+                    {preview.server_name && (
+                      <PreviewRow label="SNI" value={preview.server_name} />
+                    )}
+                    {preview.alpn.length > 0 && (
+                      <PreviewRow label="ALPN" value={preview.alpn.join(", ")} />
+                    )}
+                    {preview.public_key && (
+                      <PreviewRow label="Public Key" value={preview.public_key} />
+                    )}
+                    {preview.short_id && (
+                      <PreviewRow label="Short ID" value={preview.short_id} />
+                    )}
+                    {preview.insecure && (
+                      <PreviewRow label="Insecure" value="yes" />
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {preview.username && (
+                      <PreviewRow label="Username" value={preview.username} />
+                    )}
+                    {preview.password && (
+                      <PreviewRow label="Password" value="••••••" />
+                    )}
+                  </>
+                )}
+              </div>
+            )}
 
             {error && <p className="text-xs text-red-400">{error}</p>}
           </div>
@@ -558,6 +622,17 @@ function ConfigEditor({
           </div>
         </form>
       </div>
+    </div>
+  );
+}
+
+function PreviewRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex min-w-0 justify-between gap-2">
+      <span className="text-gray-500">{label}</span>
+      <span className="truncate font-mono text-gray-300" title={value}>
+        {value}
+      </span>
     </div>
   );
 }

@@ -8,6 +8,7 @@ import { SettingsPanel } from "./SettingsPanel";
 const config: SingboxConfig = {
   id: "cfg1",
   name: "US VLESS",
+  url: "vless://11111111-1111-1111-1111-111111111111@vpn.example.com:443?security=tls",
   config: {
     outbounds: [
       {
@@ -118,9 +119,6 @@ describe("ProxiesPage", () => {
       running_count: 0,
       configs_total: 1,
     });
-    vi.spyOn(api, "getSingboxTemplate").mockResolvedValue({
-      config: config.config,
-    });
     const startSpy = vi
       .spyOn(api, "startSingboxConfig")
       .mockResolvedValue({ ...config, status: "running", pid: 42 });
@@ -134,7 +132,9 @@ describe("ProxiesPage", () => {
     await waitFor(() => expect(startSpy).toHaveBeenCalledWith("cfg1"));
   });
 
-  it("creates a new config from the VLESS template with auto port", async () => {
+  it("parses a proxy URL and creates a new config with auto port", async () => {
+    const url =
+      "vless://11111111-1111-1111-1111-111111111111@vpn.example.com:443?type=ws&security=reality&pbk=pubkey&sid=ab";
     vi.spyOn(api, "listSingboxConfigs").mockResolvedValue([]);
     vi.spyOn(api, "getSingboxStatus").mockResolvedValue({
       binary_available: true,
@@ -142,34 +142,55 @@ describe("ProxiesPage", () => {
       running_count: 0,
       configs_total: 0,
     });
-    vi.spyOn(api, "getSingboxTemplate").mockResolvedValue({
-      config: config.config,
+    const parseSpy = vi.spyOn(api, "parseSingboxProxyUrl").mockResolvedValue({
+      protocol: "vless",
+      host: "vpn.example.com",
+      port: 443,
+      name: "",
+      username: "",
+      password: "",
+      uuid: "11111111-1111-1111-1111-111111111111",
+      transport: "ws",
+      security: "reality",
+      flow: "",
+      server_name: "",
+      public_key: "pubkey",
+      short_id: "ab",
+      alpn: [],
+      insecure: false,
+      path: "",
+      ws_host: "",
+      service_name: "",
+      extra: {},
     });
     const createSpy = vi
       .spyOn(api, "createSingboxConfig")
-      .mockResolvedValue({ ...config, id: "cfg2", name: "JP VLESS" });
+      .mockResolvedValue({ ...config, id: "cfg2", name: "JP VLESS", url });
 
     render(<ProxiesPage />);
 
     const newButtons = await screen.findAllByRole("button", {
       name: /New config/,
     });
-    await waitFor(() =>
-      expect((newButtons[0] as HTMLButtonElement).disabled).toBe(false),
-    );
     fireEvent.click(newButtons[0]);
 
     fireEvent.change(screen.getByPlaceholderText("e.g. VLESS US-1"), {
       target: { value: "JP VLESS" },
     });
+    fireEvent.change(screen.getByPlaceholderText(/vless:\/\//), {
+      target: { value: url },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Parse & preview/ }));
+    await waitFor(() => expect(parseSpy).toHaveBeenCalledWith(url));
+
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
 
     await waitFor(() =>
       expect(createSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           name: "JP VLESS",
+          url,
           auto_start: false,
-          config: expect.objectContaining({ outbounds: config.config.outbounds }),
         }),
       ),
     );

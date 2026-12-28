@@ -26,6 +26,7 @@ from backend.singbox.config import (
     template,
 )
 from backend.singbox.manager import SingboxError, SingboxManager
+from backend.singbox.proxy_url import parse_proxy_url, proxy_config_from_url
 
 
 # ── Config validation ────────────────────────────────────────────────────────
@@ -84,6 +85,118 @@ def test_normalize_config_rejects_bad_input(config, pattern):
         normalize_config(config, 21000)
 
 
+# ── Proxy URL parsing ────────────────────────────────────────────────────────
+
+
+VLESS_REFERENCE_URL = (
+    "vless://e3052826-64c9-444a-b51f-506e57aeb885@vlss0.xxxx.cn:444"
+    "?headerType=none&type=raw&encryption=none&flow=xtls-rprx-vision"
+    "&security=tls&alpn=http%2F1.1&sni=vlss0.xxxx.cn&allowInsecure=1"
+    "#Vless%EF%BC%9Atro0.xxxx.cn"
+)
+
+
+def test_parse_vless_reference_url_to_outbound():
+    node = parse_proxy_url(VLESS_REFERENCE_URL)
+    assert node.protocol == "vless"
+    assert node.host == "vlss0.xxxx.cn" and node.port == 444
+    assert node.uuid == "e3052826-64c9-444a-b51f-506e57aeb885"
+    assert node.name == "Vless：tro0.xxxx.cn"
+    assert node.transport == "raw" and node.security == "tls"
+    assert node.alpn == ["http/1.1"] and node.insecure is True
+    assert node.outbound("out-1") == {
+        "type": "vless",
+        "tag": "out-1",
+        "server": "vlss0.xxxx.cn",
+        "server_port": 444,
+        "uuid": "e3052826-64c9-444a-b51f-506e57aeb885",
+        "flow": "xtls-rprx-vision",
+        "tls": {
+            "enabled": True,
+            "insecure": True,
+            "server_name": "vlss0.xxxx.cn",
+            "alpn": ["http/1.1"],
+        },
+    }
+    config = proxy_config_from_url(VLESS_REFERENCE_URL)
+    assert config["log"] == {"level": "warn"}
+    assert config["outbounds"][0]["tag"] == "proxy-out"
+
+
+def test_parse_vless_ws_reality_and_grpc():
+    node = parse_proxy_url(
+        "vless://11111111-1111-1111-1111-111111111111@vpn.example.com:443"
+        "?type=ws&security=reality&pbk=pubkey&sid=ab&path=%2Fws"
+        "&host=cdn.example.com&sni=example.com&flow=xtls-rprx-vision"
+        "#Tokyo"
+    )
+    outbound = node.outbound("proxy-out")
+    assert outbound["transport"] == {
+        "type": "ws",
+        "path": "/ws",
+        "headers": {"Host": "cdn.example.com"},
+    }
+    assert outbound["tls"]["reality"] == {
+        "enabled": True,
+        "public_key": "pubkey",
+        "short_id": "ab",
+    }
+    assert outbound["tls"]["utls"] == {"enabled": True, "fingerprint": "chrome"}
+
+    grpc = parse_proxy_url(
+        "vless://11111111-1111-1111-1111-111111111111@vpn.example.com:443"
+        "?type=grpc&serviceName=svc&security=tls"
+    ).outbound("proxy-out")
+    assert grpc["transport"] == {"type": "grpc", "service_name": "svc"}
+
+
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        (
+            "socks5://user:p%40ss@[::1]:1080",
+            {
+                "type": "socks",
+                "tag": "proxy-out",
+                "server": "::1",
+                "server_port": 1080,
+                "version": "5",
+                "username": "user",
+                "password": "p@ss",
+            },
+        ),
+        (
+            "http://proxy.example",
+            {
+                "type": "http",
+                "tag": "proxy-out",
+                "server": "proxy.example",
+                "server_port": 80,
+            },
+        ),
+    ],
+)
+def test_parse_socks_and_http_urls(url, expected):
+    assert parse_proxy_url(url).outbound("proxy-out") == expected
+
+
+@pytest.mark.parametrize(
+    "url, pattern",
+    [
+        ("", "required"),
+        ("ftp://host:21", "unsupported proxy protocol"),
+        ("socks5://host", "port"),
+        ("vless://not-a-uuid@host:443", "UUID"),
+        ("vless://11111111-1111-1111-1111-111111111111@host:443?security=xtls", "unsupported security"),
+        ("vless://11111111-1111-1111-1111-111111111111@host:443?type=kcp", "unsupported transport"),
+        ("vless://11111111-1111-1111-1111-111111111111@host:443?security=reality", "public_key"),
+    ],
+)
+def test_parse_proxy_url_rejects_invalid(url, pattern):
+    with pytest.raises(SingboxConfigError, match=pattern):
+        parse_proxy_url(url)
+
+
 # ── Process lifecycle ────────────────────────────────────────────────────────
 
 
@@ -132,8 +245,8 @@ def test_singbox_manager_one_process_per_config(tmp_db: Path, tmp_path: Path, mo
     port2 = manager.allocate_local_port({port1})
     assert port1 != port2
 
-    row1 = db.create_singbox_config("one", template(), port1)
-    row2 = db.create_singbox_config("two", template(), port2)
+    row1 = db.create_singbox_config("one", "socks5://127.0.0.1:1080", template(), port1)
+    row2 = db.create_singbox_config("two", "socks5://127.0.0.1:1080", template(), port2)
 
     async def scenario():
         status1 = await manager.start(row1["id"], row=row1)
@@ -168,7 +281,7 @@ def test_singbox_manager_auto_start_and_failure(tmp_db: Path, tmp_path: Path, mo
     monkeypatch.setenv("SINGBOX_BINARY", str(binary))
     manager = SingboxManager(lambda: tmp_db)
     port = manager.allocate_local_port(set())
-    row = db.create_singbox_config("auto", template(), port, auto_start=True)
+    row = db.create_singbox_config("auto", "socks5://127.0.0.1:1080", template(), port, auto_start=True)
 
     async def scenario():
         await manager.recover_auto_start()
@@ -273,39 +386,85 @@ def test_profile_table_migration_adds_new_columns_and_keeps_data(tmp_path: Path,
     assert updated["browser_version"] == "158.0.8127.36.1"
 
 
+def test_singbox_table_migration_adds_url_column(tmp_db: Path):
+    conn = sqlite3.connect(str(db.DB_PATH))
+    conn.execute("DROP TABLE singbox_configs")
+    conn.execute(
+        """
+        CREATE TABLE singbox_configs (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            config_json TEXT NOT NULL,
+            local_port INTEGER NOT NULL UNIQUE,
+            auto_start BOOLEAN NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO singbox_configs VALUES ('legacy', 'Old', ?, 20001, 0, '2026-01-01', '2026-01-01')",
+        (json.dumps({"outbounds": [{"type": "socks", "server": "h", "server_port": 1080}]}),),
+    )
+    conn.commit()
+    conn.close()
+
+    db.init_db()
+    row = db.get_singbox_config("legacy")
+    assert row is not None and row["url"] == ""
+    assert row["config"]["outbounds"][0]["type"] == "socks"
+
+
 # ── API routes ───────────────────────────────────────────────────────────────
 
 
 def test_singbox_api_crud_and_profile_reference(app_client: TestClient, monkeypatch):
     monkeypatch.setattr(main.singbox_manager, "binary_path", lambda: None)
+    vless_url = (
+        "vless://11111111-1111-1111-1111-111111111111@vpn.example.com:443"
+        "?type=ws&security=tls&sni=vpn.example.com&path=%2Fws"
+    )
 
     status = app_client.get("/api/singbox/status").json()
     assert status["binary_available"] is False and status["configs_total"] == 0
 
+    preview = app_client.post("/api/singbox/parse-url", json={"url": vless_url})
+    assert preview.status_code == 200
+    assert preview.json()["protocol"] == "vless"
+    assert preview.json()["host"] == "vpn.example.com"
+    bad_preview = app_client.post(
+        "/api/singbox/parse-url", json={"url": "vless://not-a-uuid@host:443"}
+    )
+    assert bad_preview.status_code == 400 and "UUID" in bad_preview.json()["detail"]
+
     created = app_client.post(
         "/api/singbox/configs",
-        json={"name": "VLESS", "config": template(), "auto_start": False},
+        json={"name": "VLESS", "url": vless_url, "auto_start": False},
     )
     assert created.status_code == 201, created.text
     config = created.json()
     assert config["status"] == "stopped" and config["local_port"] >= 20000
     assert config["binary_available"] is False
+    assert config["url"] == vless_url
+    outbound = config["config"]["outbounds"][0]
+    assert outbound["type"] == "vless" and outbound["server"] == "vpn.example.com"
+    assert outbound["transport"] == {"type": "ws", "path": "/ws"}
     inbound = [i for i in config["config"]["inbounds"] if i["tag"] == "manager-in"]
     assert inbound[0]["listen_port"] == config["local_port"]
 
     # Explicit conflicting port is rejected.
     conflict = app_client.post(
         "/api/singbox/configs",
-        json={"name": "Other", "config": template(), "local_port": config["local_port"]},
+        json={"name": "Other", "url": vless_url, "local_port": config["local_port"]},
     )
     assert conflict.status_code == 409
 
-    # Invalid VLESS config is rejected with a useful message.
+    # Invalid proxy URL is rejected with a useful message.
     invalid = app_client.post(
         "/api/singbox/configs",
-        json={"name": "Bad", "config": {"outbounds": [{"type": "vless"}]}},
+        json={"name": "Bad", "url": "vless://not-a-uuid@vpn.example.com:443"},
     )
-    assert invalid.status_code == 400 and "server" in invalid.json()["detail"]
+    assert invalid.status_code == 400 and "UUID" in invalid.json()["detail"]
 
     # Missing binary makes start fail cleanly.
     start = app_client.post(f"/api/singbox/configs/{config['id']}/start")
@@ -327,11 +486,15 @@ def test_singbox_api_crud_and_profile_reference(app_client: TestClient, monkeypa
     blocked = app_client.delete(f"/api/singbox/configs/{config['id']}")
     assert blocked.status_code == 409 and "Via box" in blocked.json()["detail"]
 
+    socks_url = "socks5://user:pass@proxy.example:1080"
     updated = app_client.put(
-        f"/api/singbox/configs/{config['id']}", json={"name": "Renamed", "auto_start": True}
+        f"/api/singbox/configs/{config['id']}",
+        json={"name": "Renamed", "auto_start": True, "url": socks_url},
     )
     assert updated.status_code == 200
     assert updated.json()["name"] == "Renamed" and updated.json()["auto_start"] is True
+    assert updated.json()["url"] == socks_url
+    assert updated.json()["config"]["outbounds"][0]["type"] == "socks"
 
     detached = app_client.put(
         f"/api/profiles/{profile.json()['id']}", json={"singbox_config_id": None}

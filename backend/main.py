@@ -50,9 +50,9 @@ from .singbox import singbox_manager
 from .singbox.config import (
     SingboxConfigError,
     normalize_config as normalize_singbox_config,
-    template as singbox_template,
 )
 from .singbox.manager import SingboxError
+from .singbox.proxy_url import parse_proxy_url, proxy_config_from_url
 
 from .browser_manager import (
     BrowserManager,
@@ -82,6 +82,7 @@ from .models import (
     SettingsUpdate,
     SingboxConfigCreate,
     SingboxConfigUpdate,
+    SingboxProxyUrlRequest,
     StatusResponse,
     TagResponse,
     UpdateCheckResponse,
@@ -2154,9 +2155,12 @@ async def get_singbox_status():
     }
 
 
-@app.get("/api/singbox/template")
-async def get_singbox_template():
-    return {"config": singbox_template()}
+@app.post("/api/singbox/parse-url")
+async def parse_singbox_proxy_url(req: SingboxProxyUrlRequest):
+    try:
+        return parse_proxy_url(req.url).to_dict()
+    except SingboxConfigError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/singbox/configs")
@@ -2166,18 +2170,19 @@ async def list_singbox_configs():
 
 @app.post("/api/singbox/configs", status_code=201)
 async def create_singbox_config(req: SingboxConfigCreate):
+    url = req.url.strip()
     if req.local_port is None:
         local_port = singbox_manager.allocate_local_port(db.singbox_local_ports())
     else:
         local_port = req.local_port
     _validate_singbox_port(local_port)
     try:
-        normalized = normalize_singbox_config(req.config, local_port)
+        normalized = normalize_singbox_config(proxy_config_from_url(url), local_port)
     except SingboxConfigError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
         row = db.create_singbox_config(
-            req.name, normalized, local_port, auto_start=req.auto_start
+            req.name, url, normalized, local_port, auto_start=req.auto_start
         )
     except sqlite3.IntegrityError as exc:
         raise HTTPException(status_code=409, detail="local port is already in use") from exc
@@ -2193,11 +2198,11 @@ async def get_singbox_config(config_id: str):
 async def update_singbox_config(config_id: str, req: SingboxConfigUpdate):
     row = _require_singbox_config(config_id)
     running = singbox_manager.status(config_id)["status"] == "running"
-    touches_runtime = req.config is not None or req.local_port is not None
+    touches_runtime = req.url is not None or req.local_port is not None
     if running and touches_runtime:
         raise HTTPException(
             status_code=409,
-            detail="Stop the sing-box instance before changing its config or local port",
+            detail="Stop the sing-box instance before changing its URL or local port",
         )
     new_port = req.local_port if req.local_port is not None else row["local_port"]
     if req.local_port is not None:
@@ -2207,8 +2212,16 @@ async def update_singbox_config(config_id: str, req: SingboxConfigUpdate):
         updates["name"] = req.name
     if req.auto_start is not None:
         updates["auto_start"] = req.auto_start
-    if req.config is not None or req.local_port is not None:
-        base_config = req.config if req.config is not None else row["config"]
+    if req.url is not None or req.local_port is not None:
+        if req.url is not None:
+            url = req.url.strip()
+            try:
+                base_config = proxy_config_from_url(url)
+            except SingboxConfigError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            updates["url"] = url
+        else:
+            base_config = row["config"]
         try:
             normalized = normalize_singbox_config(base_config, new_port)
         except SingboxConfigError as exc:

@@ -251,7 +251,7 @@ class SingboxConfigCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str
-    config: dict[str, Any]
+    url: str
     local_port: int | None = None
     auto_start: bool = False
 
@@ -268,7 +268,7 @@ class SingboxConfigUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str | None = None
-    config: dict[str, Any] | None = None
+    url: str | None = None
     local_port: int | None = None
     auto_start: bool | None = None
 
@@ -281,6 +281,12 @@ class SingboxConfigUpdate(BaseModel):
         if not value:
             raise ValueError("name cannot be empty")
         return value
+
+
+class SingboxProxyUrlRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str
 
 
 # ── license / kernels ────────────────────────────────────────────────────────

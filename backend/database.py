@@ -110,6 +110,7 @@ def _create_singbox_configs_table(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS singbox_configs (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
+            url TEXT NOT NULL DEFAULT '',
             config_json TEXT NOT NULL,
             local_port INTEGER NOT NULL UNIQUE,
             auto_start BOOLEAN NOT NULL DEFAULT 0,
@@ -117,6 +118,9 @@ def _create_singbox_configs_table(conn: sqlite3.Connection) -> None:
             updated_at TEXT NOT NULL
         )
     """)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(singbox_configs)")}
+    if "url" not in columns:
+        conn.execute("ALTER TABLE singbox_configs ADD COLUMN url TEXT NOT NULL DEFAULT ''")
 
 
 def _rebuild_profiles(conn: sqlite3.Connection, old_columns: set[str]) -> None:
@@ -413,6 +417,7 @@ def _hydrate_singbox(row: sqlite3.Row) -> dict[str, Any]:
 
 def create_singbox_config(
     name: str,
+    url: str,
     config: dict[str, Any],
     local_port: int,
     *,
@@ -425,12 +430,13 @@ def create_singbox_config(
         conn.execute(
             """
             INSERT INTO singbox_configs
-                (id, name, config_json, local_port, auto_start, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+                (id, name, url, config_json, local_port, auto_start, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 config_id,
                 name,
+                url,
                 json.dumps(config, ensure_ascii=False),
                 local_port,
                 1 if auto_start else 0,
@@ -467,6 +473,8 @@ def update_singbox_config(config_id: str, **fields: Any) -> dict[str, Any] | Non
     updates: dict[str, Any] = {}
     if "name" in fields and fields["name"] is not None:
         updates["name"] = fields["name"]
+    if "url" in fields and fields["url"] is not None:
+        updates["url"] = fields["url"]
     if "local_port" in fields and fields["local_port"] is not None:
         updates["local_port"] = fields["local_port"]
     if "auto_start" in fields and fields["auto_start"] is not None:

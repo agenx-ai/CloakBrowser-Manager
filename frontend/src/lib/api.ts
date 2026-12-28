@@ -157,6 +157,7 @@ export interface SettingsUpdate {
 export interface SingboxConfig {
   id: string;
   name: string;
+  url: string;
   config: Record<string, unknown>;
   local_port: number;
   auto_start: boolean;
@@ -185,16 +186,38 @@ export interface SingboxLogs {
   log_path: string;
 }
 
+export interface ProxyNode {
+  protocol: string;
+  host: string;
+  port: number;
+  name: string;
+  username: string;
+  password: string;
+  uuid: string;
+  transport: string;
+  security: string;
+  flow: string;
+  server_name: string;
+  public_key: string;
+  short_id: string;
+  alpn: string[];
+  insecure: boolean;
+  path: string;
+  ws_host: string;
+  service_name: string;
+  extra: Record<string, string>;
+}
+
 export interface SingboxConfigCreate {
   name: string;
-  config: Record<string, unknown>;
+  url: string;
   local_port?: number | null;
   auto_start?: boolean;
 }
 
 export interface SingboxConfigUpdate {
   name?: string;
-  config?: Record<string, unknown>;
+  url?: string;
   local_port?: number;
   auto_start?: boolean;
 }
@@ -477,8 +500,11 @@ export const api = {
 
   getSingboxStatus: () => request<SingboxStatus>("/api/singbox/status"),
 
-  getSingboxTemplate: () =>
-    request<{ config: Record<string, unknown> }>("/api/singbox/template"),
+  parseSingboxProxyUrl: (url: string) =>
+    request<ProxyNode>("/api/singbox/parse-url", {
+      method: "POST",
+      body: JSON.stringify({ url }),
+    }),
 
   listSingboxConfigs: () => request<SingboxConfig[]>("/api/singbox/configs"),
 
