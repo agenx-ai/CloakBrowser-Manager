@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, type KernelInventory, type LicenseStatus, type SingboxConfig } from "../lib/api";
+import { api, type KernelInfo, type KernelInventory, type LicenseStatus, type SingboxConfig } from "../lib/api";
 import { ProxiesPage } from "./ProxiesPage";
 import { KernelsPage } from "./KernelsPage";
 import { SettingsPanel } from "./SettingsPanel";
@@ -257,6 +257,71 @@ describe("KernelsPage", () => {
     );
     await waitFor(() =>
       expect(provisionSpy).toHaveBeenCalledWith("159.0.0.0.1"),
+    );
+  });
+  it("refreshes all kernel data and downloads a historical row", async () => {
+    const historical: KernelInfo = {
+      version: "156.0.8078.47.8",
+      kind: "pro",
+      path: "/data/cache/chromium-156.0.8078.47.8-pro",
+      binary_path: "/data/cache/chromium-156.0.8078.47.8-pro/chrome",
+      installed: false,
+      patched: null,
+      patched_kind: null,
+      pubkey_offset: null,
+      patch_error: null,
+      restore_available: false,
+      has_table_key: false,
+      table_verified: false,
+      release_ready: false,
+      active: false,
+      selectable: false,
+      provisioned: false,
+      in_use: false,
+      profiles: [],
+    };
+    const listSpy = vi.spyOn(api, "listKernels").mockResolvedValue({
+      ...inventory,
+      kernels: [...inventory.kernels, historical],
+    });
+    vi.spyOn(api, "getLicenseStatus").mockResolvedValue(license);
+    const checkSpy = vi.spyOn(api, "checkLatestKernel").mockResolvedValue({
+      version: "159.0.8154.58.4",
+      requested_channel: "stable",
+      resolved_channel: "stable",
+      fallback: false,
+      current: "158.0.8127.36.1",
+      latest: "159.0.8154.58.4",
+      update_available: true,
+      installed_versions: inventory.installed_versions,
+      provisioned_versions: license.provisioned_versions,
+    });
+    const provisionSpy = vi.spyOn(api, "provisionKernel").mockResolvedValue({
+      started: true,
+      provision: {
+        ...license.provision,
+        state: "running",
+        step: "resolving",
+        progress: 1,
+        version: "156.0.8078.47.8",
+      },
+    });
+
+    render(<KernelsPage />);
+
+    const heading = await screen.findByText("156.0.8078.47.8");
+    const row = heading.closest("div.rounded-lg") as HTMLElement;
+    expect(within(row).getByText("Not installed")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Refresh all/ }));
+    await waitFor(() => expect(checkSpy).toHaveBeenCalled());
+    expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+    fireEvent.click(
+      within(row).getByRole("button", { name: /Download & provision/ }),
+    );
+    await waitFor(() =>
+      expect(provisionSpy).toHaveBeenCalledWith("156.0.8078.47.8"),
     );
   });
 });

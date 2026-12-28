@@ -40,6 +40,7 @@ export function KernelsPage({ onChanged, onOpenSettings }: KernelsPageProps) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
+  const [refreshingAll, setRefreshingAll] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -50,12 +51,36 @@ export function KernelsPage({ onChanged, onOpenSettings }: KernelsPageProps) {
       setInventory(inv);
       setLicense(lic);
       setError(null);
+      return { inventory: inv, license: lic };
     } catch (err) {
       setError(errorMessage(err, "Failed to load kernels"));
+      return null;
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const refreshAll = useCallback(async () => {
+    setRefreshingAll(true);
+    try {
+      const loaded = await refresh();
+      if (!loaded) return;
+      if (!loaded.license.key_set) {
+        setLatest(null);
+        return;
+      }
+      setChecking(true);
+      try {
+        setLatest(await api.checkLatestKernel());
+      } catch (err) {
+        setError(errorMessage(err, "Failed to check latest kernel version"));
+      } finally {
+        setChecking(false);
+      }
+    } finally {
+      setRefreshingAll(false);
+    }
+  }, [refresh]);
 
   useEffect(() => {
     void refresh();
@@ -179,12 +204,16 @@ export function KernelsPage({ onChanged, onOpenSettings }: KernelsPageProps) {
         </div>
         <button
           type="button"
-          onClick={() => void refresh()}
-          disabled={loading}
+          onClick={() => void refreshAll()}
+          disabled={loading || refreshingAll}
           className="btn-secondary flex items-center gap-1.5 text-xs"
         >
-          <RefreshCw className="h-3.5 w-3.5" />
-          Refresh
+          {refreshingAll ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <RefreshCw className="h-3.5 w-3.5" />
+          )}
+          Refresh all
         </button>
       </div>
 
@@ -309,7 +338,7 @@ export function KernelsPage({ onChanged, onOpenSettings }: KernelsPageProps) {
                 <button
                   type="button"
                   onClick={() => void handleCheckLatest()}
-                  disabled={checking || !keySet}
+                  disabled={checking || refreshingAll || !keySet}
                   title={keySet ? undefined : "Set a license key first"}
                   className="btn-secondary flex items-center gap-1.5 text-xs"
                 >
@@ -430,6 +459,8 @@ export function KernelsPage({ onChanged, onOpenSettings }: KernelsPageProps) {
                   busy === `restore:${kernel.version}`;
                 const versionProvisionBusy =
                   busy === `provision:${kernel.version}`;
+                const rowProvisioning =
+                  provisioning && provision?.version === kernel.version;
                 return (
                   <div
                     key={`${kernel.kind}-${kernel.version}`}
@@ -525,6 +556,13 @@ export function KernelsPage({ onChanged, onOpenSettings }: KernelsPageProps) {
                           </p>
                         )}
 
+                        {isPro && !kernel.installed && (
+                          <p className="text-xs text-gray-500">
+                            Download this historical Pro kernel and provision it
+                            with the local signing key.
+                          </p>
+                        )}
+
                         {kernel.patch_error && (
                           <p className="break-words text-xs text-red-400">
                             {kernel.patch_error}
@@ -575,6 +613,31 @@ export function KernelsPage({ onChanged, onOpenSettings }: KernelsPageProps) {
                           </div>
                         )}
                       </div>
+
+                      {isPro && !kernel.installed && (
+                        <div className="flex flex-shrink-0 items-center justify-end">
+                          <button
+                            type="button"
+                            onClick={() => void handleProvision(kernel.version)}
+                            disabled={provisionBusy || !keySet}
+                            title={
+                              keySet
+                                ? "Download this historical Pro kernel, get TableKey, patch and release"
+                                : "Set a license key first"
+                            }
+                            className="btn-primary flex items-center gap-1 text-xs"
+                          >
+                            {versionProvisionBusy || rowProvisioning ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Download className="h-3 w-3" />
+                            )}
+                            {versionProvisionBusy || rowProvisioning
+                              ? "Downloading..."
+                              : "Download & provision"}
+                          </button>
+                        </div>
+                      )}
 
                       {isPro && kernel.installed && (
                         <div className="flex flex-shrink-0 flex-wrap items-center justify-end gap-1.5">

@@ -21,6 +21,7 @@ from .constants import (
     CLAIM_MAX_AGE_SECONDS,
     DEFAULT_UPSTREAM,
     FREE_CLAIM_LINK,
+    KNOWN_PRO_KERNEL_VERSIONS,
     archive_name_for_platform,
     binary_path_for_platform,
     detect_platform_tag,
@@ -677,9 +678,16 @@ class LicenseService:
                         }
                     )
 
-        for version in state.get("kernels", {}):
+        state_kernels = state.get("kernels", {})
+        candidate_versions = list(state_kernels) + [
+            version
+            for version in KNOWN_PRO_KERNEL_VERSIONS
+            if version not in state_kernels
+        ]
+        for version in candidate_versions:
             if version in seen_pro:
                 continue
+            entry = state_kernels.get(version) or {}
             entries.append(
                 {
                     "version": version,
@@ -691,11 +699,11 @@ class LicenseService:
                     "installed": False,
                     "patched": None,
                     "patched_kind": None,
-                    "pubkey_offset": (state["kernels"].get(version) or {}).get("pubkey_offset"),
+                    "pubkey_offset": entry.get("pubkey_offset"),
                     "patch_error": None,
                     "restore_available": False,
-                    "has_table_key": bool((state["kernels"].get(version) or {}).get("table_key")),
-                    "table_verified": (state["kernels"].get(version) or {}).get("table_offset") is not None,
+                    "has_table_key": bool(entry.get("table_key")),
+                    "table_verified": entry.get("table_offset") is not None,
                     "release_ready": self.release_ready(version),
                     "active": version == active,
                     "selectable": False,

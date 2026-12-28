@@ -31,6 +31,17 @@ PROTOCOL_MARKERS = (
 )
 
 DEFAULT_UPSTREAM = "https://cloakbrowser.dev"
+
+# Known official Pro kernels. Upstream only exposes the latest version plus
+# direct-by-version downloads, so this catalog keeps older versions selectable
+# for download even before they exist in the local cache or state.
+KNOWN_PRO_KERNEL_VERSIONS = (
+    "159.0.8154.58.4",
+    "158.0.8127.36.1",
+    "156.0.8078.47.8",
+    "155.0.8059.39.1",
+    "154.0.8037.57.1",
+)
 CLAIM_URL = "https://cloakbrowser.dev/api/license/free/claim"
 FREE_CLAIM_LINK = "https://cloakbrowser.dev/#claim="
 CLAIM_MAX_AGE_SECONDS = 7 * 24 * 3600

@@ -438,6 +438,58 @@ def test_service_inventory_lists_keyless_and_uninstalled_state(tmp_path: Path, m
     assert pro["installed"] is False and pro["has_table_key"] is True
 
 
+def test_service_inventory_includes_known_catalog_versions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from backend.license.constants import KNOWN_PRO_KERNEL_VERSIONS
+
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    monkeypatch.setenv("CLOAKBROWSER_CACHE_DIR", str(cache))
+    monkeypatch.setenv("CLOAKBROWSER_PLATFORM", "linux-x64")
+    service = LicenseService(lambda: tmp_path)
+
+    inventory = service.kernel_inventory([])
+
+    versions = [item["version"] for item in inventory["kernels"]]
+    assert versions == sorted(
+        set(versions), key=lambda version: tuple(int(p) for p in version.split(".")), reverse=True
+    )
+    by_version = {item["version"]: item for item in inventory["kernels"]}
+    for version in KNOWN_PRO_KERNEL_VERSIONS:
+        entry = by_version[version]
+        assert entry["kind"] == "pro"
+        assert entry["installed"] is False
+        assert entry["provisioned"] is False
+        assert entry["selectable"] is False
+        assert entry["has_table_key"] is False
+        assert entry["release_ready"] is False
+        assert entry["path"] == str(cache / f"chromium-{version}-pro")
+        assert entry["binary_path"] == str(cache / f"chromium-{version}-pro" / "chrome")
+    assert inventory["installed_versions"] == []
+    assert inventory["active_version"] is None
+
+
+def test_service_catalog_keeps_state_metadata_for_uninstalled_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    monkeypatch.setenv("CLOAKBROWSER_CACHE_DIR", str(cache))
+    monkeypatch.setenv("CLOAKBROWSER_PLATFORM", "linux-x64")
+    service = LicenseService(lambda: tmp_path)
+    make_state_with_keys(service.state_file, {"155.0.8059.39.1": TABLE_KEY})
+
+    inventory = service.kernel_inventory([])
+
+    matches = [item for item in inventory["kernels"] if item["version"] == "155.0.8059.39.1"]
+    assert len(matches) == 1
+    entry = matches[0]
+    assert entry["installed"] is False
+    assert entry["has_table_key"] is True
+    assert entry["provisioned"] is False
+
+
 def test_download_strips_authorization_on_cross_origin_redirect(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
