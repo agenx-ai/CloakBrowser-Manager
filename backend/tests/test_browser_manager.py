@@ -706,3 +706,28 @@ async def test_resolve_egress_accepts_direct(monkeypatch):
 
     assert result == {"ok": True, "ip": "198.51.100.1"}
     sync.assert_called_once_with(None)
+
+
+@pytest.mark.asyncio
+async def test_probe_kernel_egress_enriches_geo(monkeypatch):
+    import backend.browser_manager as bm
+
+    mgr = bm.BrowserManager(license_key="cb_test")
+    running = RunningProfile(profile_id="p1", context=MagicMock(), cdp_port=9222)
+    probe = AsyncMock(
+        return_value={"ok": True, "ip": "203.0.113.7", "latency_ms": 12}
+    )
+    monkeypatch.setattr("backend.kernel_egress.probe_kernel_egress", probe)
+    monkeypatch.setattr(bm, "_geo_for_ip", lambda ip: ("US", "Los Angeles", "America/Los_Angeles"))
+
+    result = await mgr.probe_kernel_egress(running)
+
+    assert result == {
+        "ok": True,
+        "ip": "203.0.113.7",
+        "latency_ms": 12,
+        "country": "US",
+        "city": "Los Angeles",
+        "timezone": "America/Los_Angeles",
+    }
+    probe.assert_awaited_once_with(9222)

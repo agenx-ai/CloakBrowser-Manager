@@ -204,7 +204,13 @@ describe("App", () => {
   it("shows the selected profile egress IP in the top bar", async () => {
     window.localStorage.clear();
     mockUseProfiles.mockReturnValue({
-      profiles: [profileFixture({ id: "egress-1", name: "Egress Profile" })],
+      profiles: [
+        profileFixture({
+          id: "egress-1",
+          name: "Egress Profile",
+          status: "running",
+        }),
+      ],
       loading: false,
       error: null,
       refresh: vi.fn(),

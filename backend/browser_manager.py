@@ -129,8 +129,26 @@ async def resolve_egress(raw_proxy: str | None) -> dict[str, Any]:
     return await asyncio.to_thread(_test_proxy_sync, proxy)
 
 
+def _lookup_ip_geo(ip: str) -> tuple[str | None, str | None, str | None]:
+    from cloakbrowser.geoip import _ensure_geoip_db
+    import geoip2.database
+
+    with geoip2.database.Reader(_ensure_geoip_db()) as reader:
+        resp = reader.city(ip)
+        return resp.country.iso_code, resp.city.name, resp.location.time_zone
+
+
+def _geo_for_ip(ip: str) -> tuple[str | None, str | None, str | None]:
+    """Best-effort GeoIP lookup; never fails the caller."""
+    try:
+        return _lookup_ip_geo(ip)
+    except Exception as exc:
+        logger.debug("Geo lookup failed for %s: %s", ip, exc)
+        return None, None, None
+
+
 def _test_proxy_sync(proxy: str | None) -> dict[str, Any]:
-    from cloakbrowser.geoip import _ensure_geoip_db, resolve_proxy_exit_ip
+    from cloakbrowser.geoip import resolve_proxy_exit_ip
 
     t0 = time.monotonic()
     try:
@@ -151,16 +169,7 @@ def _test_proxy_sync(proxy: str | None) -> dict[str, Any]:
             if proxy
             else "Exit IP lookup returned no address",
         }
-    country = city = timezone = None
-    try:  # geo is best-effort; never fails the test
-        import geoip2.database
-
-        with geoip2.database.Reader(_ensure_geoip_db()) as reader:
-            resp = reader.city(ip)
-            country, city = resp.country.iso_code, resp.city.name
-            timezone = resp.location.time_zone
-    except Exception as exc:
-        logger.debug("Proxy test geo lookup failed for %s: %s", ip, exc)
+    country, city, timezone = _geo_for_ip(ip)
     return {
         "ok": True,
         "ip": ip,
@@ -386,6 +395,18 @@ class BrowserManager:
 
             return local_proxy_url(port)
         return profile.get("proxy") or None
+
+    async def probe_kernel_egress(self, running: RunningProfile) -> dict[str, Any]:
+        """Probe the running kernel's real exit IP via an existing CDP page target."""
+        from .kernel_egress import probe_kernel_egress
+
+        result = await probe_kernel_egress(running.cdp_port)
+        if result.get("ok") and result.get("ip"):
+            country, city, timezone = await asyncio.to_thread(
+                _geo_for_ip, result["ip"]
+            )
+            result.update(country=country, city=city, timezone=timezone)
+        return result
 
     async def launch(self, profile: dict[str, Any]) -> RunningProfile:
         """Launch a browser instance using the configured host runtime."""

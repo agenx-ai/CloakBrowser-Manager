@@ -36,7 +36,7 @@ function profile(overrides: Partial<Profile> = {}): Profile {
     updated_at: "",
     sort_order: 0,
     tags: [],
-    status: "stopped",
+    status: "running",
     runtime_mode: "docker",
     viewer_mode: "vnc",
     vnc_ws_port: null,
@@ -83,7 +83,7 @@ describe("ProfileEgressBadge", () => {
     expect(screen.getByTitle(/Los Angeles/)).toBeTruthy();
     expect(spy).toHaveBeenCalledWith("profile-1", false);
 
-    fireEvent.click(screen.getByRole("button", { name: "Refresh exit IP" }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh kernel IP" }));
 
     await waitFor(() => {
       expect(spy).toHaveBeenLastCalledWith("profile-1", true);
@@ -104,6 +104,33 @@ describe("ProfileEgressBadge", () => {
       expect(screen.getByText("Unavailable")).toBeTruthy();
     });
     expect(screen.getByTitle("proxy unreachable")).toBeTruthy();
+  });
+
+  it("does not probe and shows not running when the profile is stopped", () => {
+    const spy = vi.spyOn(api, "getProfileEgress");
+
+    render(<ProfileEgressBadge profile={profile({ status: "stopped" })} />);
+
+    expect(screen.getByText("Not running")).toBeTruthy();
+    expect(spy).not.toHaveBeenCalled();
+    const refresh = screen.getByRole("button", {
+      name: "Refresh kernel IP",
+    }) as HTMLButtonElement;
+    expect(refresh.disabled).toBe(true);
+  });
+
+  it("clears the shown IP when the profile stops", async () => {
+    vi.spyOn(api, "getProfileEgress").mockResolvedValue(egress());
+
+    const { rerender } = render(<ProfileEgressBadge profile={profile()} />);
+    await waitFor(() => {
+      expect(screen.getByText("US · 150.230.107.230")).toBeTruthy();
+    });
+
+    rerender(<ProfileEgressBadge profile={profile({ status: "stopped" })} />);
+
+    expect(screen.getByText("Not running")).toBeTruthy();
+    expect(screen.queryByText("US · 150.230.107.230")).toBeNull();
   });
 
   it("reloads when the selected profile changes", async () => {

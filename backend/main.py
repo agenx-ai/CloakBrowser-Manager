@@ -7,7 +7,6 @@ for browser profile management with live VNC viewing.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import hmac
 import json
 import logging
@@ -62,7 +61,6 @@ from .browser_manager import (
     SCREENSHOT_FILENAME,
     is_seat_limit_error,
     license_error_detail,
-    resolve_egress,
     test_proxy,
 )
 from .models import (
@@ -721,7 +719,7 @@ async def test_proxy_endpoint(req: ProxyTestRequest):
 
 
 _EGRESS_CACHE_TTL_SECONDS = 60.0
-_egress_cache: dict[str, tuple[str, float, dict]] = {}
+_egress_cache: dict[str, tuple[object, float, dict]] = {}
 
 
 def _egress_error(message: str) -> dict:
@@ -735,29 +733,26 @@ def _egress_error(message: str) -> dict:
 
 @app.get("/api/profiles/{profile_id}/egress", response_model=ProfileEgressResponse)
 async def get_profile_egress(profile_id: str, refresh: bool = False):
-    """Resolve the selected profile's current exit IP through its effective proxy."""
+    """Probe the running kernel's real exit IP through its CDP network service."""
     profile = db.get_profile(profile_id)
     if not profile:
         raise HTTPException(status_code=404, detail="Profile not found")
 
-    try:
-        raw_proxy = await browser_mgr._resolve_profile_proxy(profile)
-    except ValueError as exc:
+    running = browser_mgr.running.get(profile_id)
+    if running is None:
         _egress_cache.pop(profile_id, None)
-        return _egress_error(str(exc))
+        return _egress_error("Profile is not running")
 
-    signature = hashlib.sha256((raw_proxy or "").encode()).hexdigest()
     now = time.time()
     cached = _egress_cache.get(profile_id)
-    if not refresh and cached and cached[0] == signature and cached[1] > now:
+    if not refresh and cached and cached[0] is running and cached[1] > now:
         return {**cached[2], "cached": True}
 
     try:
-        result = await resolve_egress(raw_proxy)
-    except ValueError as exc:
-        _egress_cache.pop(profile_id, None)
-        return _egress_error(str(exc))
-
+        result = await browser_mgr.probe_kernel_egress(running)
+    except Exception as exc:
+        logger.warning("Kernel egress probe failed for %s: %s", profile_id, exc)
+        result = {"ok": False, "error": "Kernel egress probe failed"}
     response = {
         **result,
         "checked_at": datetime.now(timezone.utc).isoformat(),
@@ -765,7 +760,7 @@ async def get_profile_egress(profile_id: str, refresh: bool = False):
     }
     if result.get("ok"):
         _egress_cache[profile_id] = (
-            signature,
+            running,
             now + _EGRESS_CACHE_TTL_SECONDS,
             response,
         )
@@ -1293,6 +1288,7 @@ async def launch_profile(profile_id: str):
 async def stop_profile(profile_id: str):
     if profile_id not in browser_mgr.running:
         raise HTTPException(status_code=404, detail="Profile is not running")
+    _egress_cache.pop(profile_id, None)
     await browser_mgr.stop(profile_id)
     return {"ok": True}
 
