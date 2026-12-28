@@ -366,7 +366,9 @@ class BrowserManager:
                 raise ValueError(
                     f"sing-box config {singbox_config_id} is unavailable: {exc}"
                 ) from exc
-            return f"socks5://127.0.0.1:{port}"
+            from .singbox.config import local_proxy_url
+
+            return local_proxy_url(port)
         return profile.get("proxy") or None
 
     async def launch(self, profile: dict[str, Any]) -> RunningProfile:

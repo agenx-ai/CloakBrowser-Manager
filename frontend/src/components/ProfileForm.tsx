@@ -509,7 +509,12 @@ export function ProfileForm({
                 className="input"
                 value={form.singbox_config_id ?? ""}
                 onChange={(e) => {
-                  set("singbox_config_id", e.target.value || null);
+                  const next = e.target.value || null;
+                  setForm((prev) => ({
+                    ...prev,
+                    singbox_config_id: next,
+                    ...(next ? { transparent_proxy: true } : {}),
+                  }));
                   setProxyTest(null);
                 }}
               >

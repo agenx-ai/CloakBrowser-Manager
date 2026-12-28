@@ -738,6 +738,8 @@ def _validate_profile_references(
 async def create_profile(req: ProfileCreate):
     _validate_profile_references(req.browser_version, req.singbox_config_id)
     data = req.model_dump()
+    if req.singbox_config_id and "transparent_proxy" not in req.model_fields_set:
+        data["transparent_proxy"] = True
     tags = data.pop("tags", None)
     if tags:
         data["tags"] = [t.model_dump() if hasattr(t, "model_dump") else t for t in tags]
@@ -764,6 +766,8 @@ async def get_profile(profile_id: str):
 async def update_profile(profile_id: str, req: ProfileUpdate):
     # Only pass fields that were explicitly set
     data = req.model_dump(exclude_unset=True)
+    if req.singbox_config_id and "transparent_proxy" not in req.model_fields_set:
+        data["transparent_proxy"] = True
     if "browser_version" in data or "singbox_config_id" in data:
         current = db.get_profile(profile_id)
         if not current:

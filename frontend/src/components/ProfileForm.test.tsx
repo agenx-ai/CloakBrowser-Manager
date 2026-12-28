@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Profile } from "../lib/api";
+import type { Profile, SingboxConfig } from "../lib/api";
 import { ProfileForm } from "./ProfileForm";
 
 function profile(status: Profile["status"]): Profile {
@@ -53,6 +53,49 @@ function renderForm(status: Profile["status"]) {
 }
 
 describe("ProfileForm defaults", () => {
+  it("enables transparent proxy by default when a sing-box config is selected", () => {
+    const singboxConfig = {
+      id: "cfg-1",
+      name: "vls1",
+      url: "vless://11111111-1111-1111-1111-111111111111@vpn.example.com:443",
+      config: {},
+      local_port: 20000,
+      auto_start: false,
+      created_at: "",
+      updated_at: "",
+      status: "running",
+      pid: 1,
+      port: 20000,
+      started_at: null,
+      config_path: "",
+      log_path: "",
+      exit_code: null,
+      last_error: null,
+      binary_available: true,
+    } as SingboxConfig;
+    render(
+      <ProfileForm
+        profile={null}
+        hostOs="linux"
+        viewerMode="vnc"
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+        singboxConfigs={[singboxConfig]}
+      />,
+    );
+    const transparent = screen.getByLabelText(
+      /Transparent proxy connection/,
+    ) as HTMLInputElement;
+    expect(transparent.checked).toBe(false);
+
+    const select = screen.getByText(/vls1/).closest("select") as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "cfg-1" } });
+    expect(transparent.checked).toBe(true);
+
+    fireEvent.click(transparent);
+    expect(transparent.checked).toBe(false);
+  });
+
   it("enables human-like behavior by default for new profiles", () => {
     render(
       <ProfileForm

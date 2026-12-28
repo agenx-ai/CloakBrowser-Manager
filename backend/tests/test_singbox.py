@@ -21,8 +21,11 @@ from backend import settings_store
 from backend.license import provision
 from backend.singbox.config import (
     DEFAULT_VLESS_TEMPLATE,
+    LOCAL_PROXY_PASSWORD,
+    LOCAL_PROXY_USERNAME,
     SingboxConfigError,
     apply_upstream_proxy,
+    local_proxy_url,
     normalize_config,
     template,
 )
@@ -41,6 +44,12 @@ def test_normalize_config_injects_local_mixed_inbound_and_route():
         "tag": "manager-in",
         "listen": "127.0.0.1",
         "listen_port": 21000,
+        "users": [
+            {
+                "username": LOCAL_PROXY_USERNAME,
+                "password": LOCAL_PROXY_PASSWORD,
+            }
+        ],
     }
     assert normalized["outbounds"][0]["tag"] == "vless-out"
     assert normalized["route"]["final"] == "vless-out"
@@ -581,6 +590,26 @@ def test_singbox_api_crud_and_profile_reference(app_client: TestClient, monkeypa
     )
     assert profile.status_code == 201
     assert profile.json()["singbox_config_id"] == config["id"]
+    assert profile.json()["transparent_proxy"] is True
+
+    explicit_off = app_client.post(
+        "/api/profiles",
+        json={
+            "name": "Via box off",
+            "singbox_config_id": config["id"],
+            "transparent_proxy": False,
+        },
+    )
+    assert explicit_off.status_code == 201
+    assert explicit_off.json()["transparent_proxy"] is False
+
+    reassociated = app_client.put(
+        f"/api/profiles/{explicit_off.json()['id']}",
+        json={"singbox_config_id": config["id"]},
+    )
+    assert reassociated.status_code == 200
+    assert reassociated.json()["transparent_proxy"] is True
+    assert app_client.delete(f"/api/profiles/{explicit_off.json()['id']}").status_code == 200
 
     missing = app_client.post(
         "/api/profiles", json={"name": "Missing box", "singbox_config_id": "nope"}
@@ -705,7 +734,7 @@ def test_provision_endpoints_require_key_and_dispatch(
 
 
 def test_profile_launch_uses_singbox_local_proxy():
-    from backend.browser_manager import BrowserManager
+    from backend.browser_manager import BrowserManager, _validate_transparent_proxy
     from backend.runtime import RuntimeConfig
 
     mgr = BrowserManager(
@@ -720,7 +749,8 @@ def test_profile_launch_uses_singbox_local_proxy():
             proxy = await mgr._resolve_profile_proxy(
                 {"singbox_config_id": "box-1", "proxy": "http://ignored:8080"}
             )
-            assert proxy == "socks5://127.0.0.1:21000"
+            assert proxy == local_proxy_url(21000)
+            _validate_transparent_proxy(proxy)
         assert await mgr._resolve_profile_proxy({"proxy": "http://host:8080"}) == "http://host:8080"
 
     asyncio.run(scenario())

@@ -13,6 +13,8 @@ class SingboxConfigError(ValueError):
 
 UPSTREAM_PROXY_ENV = "SINGBOX_UPSTREAM_PROXY"
 UPSTREAM_PROXY_TAG = "upstream-proxy"
+LOCAL_PROXY_USERNAME = "cloakbrowser"
+LOCAL_PROXY_PASSWORD = "cloakbrowser-local"
 _UPSTREAM_PROXY_OUTBOUND_TYPES = {
     "vless",
     "vmess",
@@ -137,6 +139,12 @@ def normalize_config(config: Any, local_port: int) -> dict[str, Any]:
             "tag": "manager-in",
             "listen": "127.0.0.1",
             "listen_port": local_port,
+            "users": [
+                {
+                    "username": LOCAL_PROXY_USERNAME,
+                    "password": LOCAL_PROXY_PASSWORD,
+                }
+            ],
         }
     )
     normalized["inbounds"] = kept_inbounds
@@ -204,3 +212,8 @@ def apply_upstream_proxy(
     if attached:
         outbounds.append(node.outbound(tag))
     return normalized
+
+
+def local_proxy_url(port: int) -> str:
+    """Return the authenticated HTTP proxy URL for a config's local inbound."""
+    return f"http://{LOCAL_PROXY_USERNAME}:{LOCAL_PROXY_PASSWORD}@127.0.0.1:{port}"
