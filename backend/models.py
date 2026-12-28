@@ -240,6 +240,11 @@ class ProxyTestResponse(BaseModel):
     error: str | None = None
 
 
+class ProfileEgressResponse(ProxyTestResponse):
+    checked_at: str
+    cached: bool = False
+
+
 class LoginRequest(BaseModel):
     token: str
 

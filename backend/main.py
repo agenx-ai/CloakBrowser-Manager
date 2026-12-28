@@ -7,6 +7,7 @@ for browser profile management with live VNC viewing.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import json
 import logging
@@ -21,6 +22,7 @@ import shutil
 import time
 import webbrowser
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -60,6 +62,7 @@ from .browser_manager import (
     SCREENSHOT_FILENAME,
     is_seat_limit_error,
     license_error_detail,
+    resolve_egress,
     test_proxy,
 )
 from .models import (
@@ -70,6 +73,7 @@ from .models import (
     LoginRequest,
     ProfileCreate,
     ProfileDuplicateRequest,
+    ProfileEgressResponse,
     ProfileResponse,
     ProfileStatusResponse,
     ProfileUpdate,
@@ -714,6 +718,60 @@ async def test_proxy_endpoint(req: ProxyTestRequest):
         return await test_proxy(req.proxy)
     except ValueError as exc:  # bad proxy format from _validate_proxy
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+_EGRESS_CACHE_TTL_SECONDS = 60.0
+_egress_cache: dict[str, tuple[str, float, dict]] = {}
+
+
+def _egress_error(message: str) -> dict:
+    return {
+        "ok": False,
+        "error": message,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "cached": False,
+    }
+
+
+@app.get("/api/profiles/{profile_id}/egress", response_model=ProfileEgressResponse)
+async def get_profile_egress(profile_id: str, refresh: bool = False):
+    """Resolve the selected profile's current exit IP through its effective proxy."""
+    profile = db.get_profile(profile_id)
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found")
+
+    try:
+        raw_proxy = await browser_mgr._resolve_profile_proxy(profile)
+    except ValueError as exc:
+        _egress_cache.pop(profile_id, None)
+        return _egress_error(str(exc))
+
+    signature = hashlib.sha256((raw_proxy or "").encode()).hexdigest()
+    now = time.time()
+    cached = _egress_cache.get(profile_id)
+    if not refresh and cached and cached[0] == signature and cached[1] > now:
+        return {**cached[2], "cached": True}
+
+    try:
+        result = await resolve_egress(raw_proxy)
+    except ValueError as exc:
+        _egress_cache.pop(profile_id, None)
+        return _egress_error(str(exc))
+
+    response = {
+        **result,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "cached": False,
+    }
+    if result.get("ok"):
+        _egress_cache[profile_id] = (
+            signature,
+            now + _EGRESS_CACHE_TTL_SECONDS,
+            response,
+        )
+    else:
+        _egress_cache.pop(profile_id, None)
+    return response
 
 
 _RUNNING_EDITABLE_PROFILE_FIELDS = frozenset(

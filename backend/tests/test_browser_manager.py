@@ -17,6 +17,7 @@ from backend.browser_manager import (
     BrowserManager,
     ProfileBusyError,
     RunningProfile,
+    resolve_egress,
 )
 from backend.runtime import RuntimeConfig
 
@@ -685,3 +686,23 @@ def test_a_late_detach_notification_does_not_touch_a_relaunched_browser():
     manager.running.pop("p1")
     manager.cdp_client_detached(current)  # nor a browser that is gone altogether
     assert not current.download_rearm.is_set()
+
+
+# ── resolve_egress ───────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_resolve_egress_rejects_bad_proxy():
+    with pytest.raises(ValueError, match="Invalid proxy scheme"):
+        await resolve_egress("ftp://host:21")
+
+
+@pytest.mark.asyncio
+async def test_resolve_egress_accepts_direct(monkeypatch):
+    sync = MagicMock(return_value={"ok": True, "ip": "198.51.100.1"})
+    monkeypatch.setattr("backend.browser_manager._test_proxy_sync", sync)
+
+    result = await resolve_egress(None)
+
+    assert result == {"ok": True, "ip": "198.51.100.1"}
+    sync.assert_called_once_with(None)

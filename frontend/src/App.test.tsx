@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
-import { api } from "./lib/api";
+import { api, type Profile } from "./lib/api";
 import { useProfiles } from "./hooks/useProfiles";
 
 vi.mock("./lib/api", async (importOriginal) => {
@@ -17,6 +17,7 @@ vi.mock("./lib/api", async (importOriginal) => {
       logout: vi.fn(),
       listSingboxConfigs: vi.fn(),
       listKernels: vi.fn(),
+      getProfileEgress: vi.fn(),
     },
     setOnUnauthorized: vi.fn(),
   };
@@ -42,8 +43,52 @@ const mockApi = api as typeof api & {
   logout: ReturnType<typeof vi.fn>;
   listSingboxConfigs: ReturnType<typeof vi.fn>;
   listKernels: ReturnType<typeof vi.fn>;
+  getProfileEgress: ReturnType<typeof vi.fn>;
 };
 const mockUseProfiles = useProfiles as ReturnType<typeof vi.fn>;
+
+function profileFixture(overrides: Partial<Profile> = {}): Profile {
+  return {
+    id: "profile-1",
+    name: "Profile",
+    fingerprint_seed: 1,
+    proxy: null,
+    timezone: null,
+    locale: null,
+    screen_width: 1920,
+    screen_height: 1080,
+    gpu_family: "auto",
+    humanize: true,
+    human_preset: "default",
+    geoip: true,
+    clipboard_sync: true,
+    auto_launch: false,
+    color_scheme: null,
+    launch_args: [],
+    extension_paths: [],
+    allow_3p_cookies: true,
+    search_engine: "google",
+    capture_preview: true,
+    restore_session: true,
+    transparent_proxy: true,
+    portable_cookies: false,
+    notes: null,
+    browser_version: null,
+    singbox_config_id: null,
+    user_data_dir: "/data/profiles/profile-1",
+    created_at: "",
+    updated_at: "",
+    sort_order: 0,
+    tags: [],
+    status: "stopped",
+    runtime_mode: "docker",
+    viewer_mode: "vnc",
+    vnc_ws_port: null,
+    cdp_url: null,
+    last_error: null,
+    ...overrides,
+  };
+}
 
 beforeEach(() => {
   mockApi.authStatus.mockResolvedValue({ auth_required: false, authenticated: false });
@@ -53,6 +98,12 @@ beforeEach(() => {
   mockApi.logout.mockResolvedValue({ ok: true });
   mockApi.listSingboxConfigs.mockResolvedValue([]);
   mockApi.listKernels.mockResolvedValue({ kernels: [] });
+  mockApi.getProfileEgress.mockResolvedValue({
+    ok: false,
+    error: "egress not available in unit test",
+    checked_at: "",
+    cached: false,
+  });
   mockUseProfiles.mockReturnValue({
     profiles: [],
     loading: false,
@@ -106,44 +157,13 @@ describe("App", () => {
 
   it("keeps configuration view accessible while a profile is running", async () => {
     window.localStorage.clear();
-    const runningProfile = {
+    const runningProfile = profileFixture({
       id: "running-1",
       name: "Running Profile",
-      fingerprint_seed: 1,
-      proxy: null,
-      timezone: null,
-      locale: null,
-      screen_width: 1920,
-      screen_height: 1080,
-      gpu_family: "auto",
-      humanize: true,
-      human_preset: "default",
-      geoip: true,
-      clipboard_sync: true,
-      auto_launch: false,
-      color_scheme: null,
-      launch_args: [],
-      extension_paths: [],
-      allow_3p_cookies: true,
-      search_engine: "google",
-      capture_preview: true,
-      restore_session: true,
-      transparent_proxy: true,
-      portable_cookies: false,
-      notes: null,
-      browser_version: null,
-      singbox_config_id: null,
       user_data_dir: "/data/profiles/running-1",
-      created_at: "",
-      updated_at: "",
-      tags: [],
       status: "running",
-      runtime_mode: "docker",
-      viewer_mode: "vnc",
       vnc_ws_port: 6100,
-      cdp_url: null,
-      last_error: null,
-    };
+    });
     mockUseProfiles.mockReturnValue({
       profiles: [runningProfile],
       loading: false,
@@ -179,6 +199,43 @@ describe("App", () => {
     expect(
       (screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled,
     ).toBe(true);
+  });
+
+  it("shows the selected profile egress IP in the top bar", async () => {
+    window.localStorage.clear();
+    mockUseProfiles.mockReturnValue({
+      profiles: [profileFixture({ id: "egress-1", name: "Egress Profile" })],
+      loading: false,
+      error: null,
+      refresh: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      reorder: vi.fn(),
+      launch: vi.fn(),
+      stop: vi.fn(),
+      reset: vi.fn(),
+      duplicate: vi.fn(),
+    });
+    mockApi.getProfileEgress.mockResolvedValue({
+      ok: true,
+      ip: "203.0.113.5",
+      country: "US",
+      city: "Ashburn",
+      timezone: "America/New_York",
+      latency_ms: 30,
+      error: null,
+      checked_at: "2026-12-28T12:00:00Z",
+      cached: false,
+    });
+    render(<App />);
+
+    fireEvent.click(await screen.findByText("Egress Profile"));
+
+    await waitFor(() => {
+      expect(screen.getByText("US · 203.0.113.5")).toBeTruthy();
+    });
+    expect(mockApi.getProfileEgress).toHaveBeenCalledWith("egress-1", false);
   });
 
   it("resizes the sidebar by dragging its separator", async () => {

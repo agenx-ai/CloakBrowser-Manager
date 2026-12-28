@@ -116,6 +116,11 @@ export interface ProxyTestResult {
   error?: string | null;
 }
 
+export interface ProfileEgressResult extends ProxyTestResult {
+  checked_at: string;
+  cached: boolean;
+}
+
 export interface SystemStatus {
   running_count: number;
   binary_version: string;
@@ -408,6 +413,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ proxy }),
     }),
+
+  getProfileEgress: (id: string, refresh = false) =>
+    request<ProfileEgressResult>(
+      `/api/profiles/${id}/egress${refresh ? "?refresh=true" : ""}`,
+    ),
 
   updateProfile: (id: string, data: Partial<ProfileCreateData>) =>
     request<Profile>(`/api/profiles/${id}`, {

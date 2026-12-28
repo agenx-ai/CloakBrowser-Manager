@@ -276,6 +276,136 @@ def test_stop_not_running(app_client: TestClient):
     assert resp.status_code == 404
 
 
+# ── Profile Egress IP ────────────────────────────────────────────────────────
+
+
+def test_profile_egress_not_found(app_client: TestClient):
+    resp = app_client.get("/api/profiles/nonexistent/egress")
+    assert resp.status_code == 404
+
+
+def test_profile_egress_caches_and_refreshes(app_client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    created = app_client.post("/api/profiles", json={"name": "Egress"})
+    pid = created.json()["id"]
+    main._egress_cache.clear()
+    resolve_proxy = AsyncMock(return_value="http://u:p@127.0.0.1:7890")
+    egress = AsyncMock(
+        return_value={
+            "ok": True,
+            "ip": "203.0.113.7",
+            "country": "US",
+            "city": "Los Angeles",
+            "timezone": "America/Los_Angeles",
+            "latency_ms": 42,
+        }
+    )
+    monkeypatch.setattr(main.browser_mgr, "_resolve_profile_proxy", resolve_proxy)
+    monkeypatch.setattr(main, "resolve_egress", egress)
+    try:
+        first = app_client.get(f"/api/profiles/{pid}/egress")
+        assert first.status_code == 200
+        body = first.json()
+        assert body["ok"] is True
+        assert body["ip"] == "203.0.113.7"
+        assert body["country"] == "US"
+        assert body["cached"] is False
+        assert body["checked_at"]
+        egress.assert_awaited_once_with("http://u:p@127.0.0.1:7890")
+
+        second = app_client.get(f"/api/profiles/{pid}/egress")
+        assert second.status_code == 200
+        assert second.json()["cached"] is True
+        assert second.json()["ip"] == "203.0.113.7"
+        assert egress.await_count == 1
+
+        refreshed = app_client.get(f"/api/profiles/{pid}/egress?refresh=true")
+        assert refreshed.status_code == 200
+        assert refreshed.json()["cached"] is False
+        assert egress.await_count == 2
+
+        resolve_proxy.return_value = "socks5://127.0.0.1:1080"
+        changed = app_client.get(f"/api/profiles/{pid}/egress")
+        assert changed.status_code == 200
+        assert changed.json()["cached"] is False
+        assert egress.await_count == 3
+    finally:
+        main._egress_cache.clear()
+
+
+def test_profile_egress_direct_profile_passes_none(
+    app_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    created = app_client.post("/api/profiles", json={"name": "Direct"})
+    pid = created.json()["id"]
+    main._egress_cache.clear()
+    monkeypatch.setattr(
+        main.browser_mgr, "_resolve_profile_proxy", AsyncMock(return_value=None)
+    )
+    egress = AsyncMock(
+        return_value={
+            "ok": True,
+            "ip": "198.51.100.10",
+            "country": None,
+            "city": None,
+            "timezone": None,
+            "latency_ms": 12,
+        }
+    )
+    monkeypatch.setattr(main, "resolve_egress", egress)
+    try:
+        resp = app_client.get(f"/api/profiles/{pid}/egress")
+        assert resp.status_code == 200
+        assert resp.json()["ip"] == "198.51.100.10"
+        egress.assert_awaited_once_with(None)
+    finally:
+        main._egress_cache.clear()
+
+
+def test_profile_egress_proxy_error_is_not_cached(
+    app_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    created = app_client.post("/api/profiles", json={"name": "Broken"})
+    pid = created.json()["id"]
+    main._egress_cache.clear()
+    resolve_proxy = AsyncMock(side_effect=ValueError("sing-box config is unavailable"))
+    monkeypatch.setattr(main.browser_mgr, "_resolve_profile_proxy", resolve_proxy)
+    try:
+        first = app_client.get(f"/api/profiles/{pid}/egress")
+        second = app_client.get(f"/api/profiles/{pid}/egress")
+        for resp in (first, second):
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["ok"] is False
+            assert "sing-box config is unavailable" in body["error"]
+            assert body["cached"] is False
+        assert resolve_proxy.await_count == 2
+    finally:
+        main._egress_cache.clear()
+
+
+def test_profile_egress_invalid_proxy_returns_error(
+    app_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    created = app_client.post("/api/profiles", json={"name": "Bad Proxy"})
+    pid = created.json()["id"]
+    main._egress_cache.clear()
+    monkeypatch.setattr(
+        main.browser_mgr, "_resolve_profile_proxy", AsyncMock(return_value="ftp://bad:21")
+    )
+    monkeypatch.setattr(
+        main,
+        "resolve_egress",
+        AsyncMock(side_effect=ValueError("Invalid proxy scheme 'ftp'")),
+    )
+    try:
+        resp = app_client.get(f"/api/profiles/{pid}/egress")
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is False
+        assert "Invalid proxy scheme" in resp.json()["error"]
+    finally:
+        main._egress_cache.clear()
+
+
 # ── Runtime UI Config ────────────────────────────────────────────────────────
 
 
