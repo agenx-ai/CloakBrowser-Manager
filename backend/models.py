@@ -20,7 +20,7 @@ class ProfileCreate(BaseModel):
     screen_width: int = 1920
     screen_height: int = 1080
     gpu_family: Literal["auto", "nvidia", "intel"] = "auto"
-    humanize: bool = False
+    humanize: bool = True
     human_preset: Literal["default", "careful"] = "default"
     geoip: bool = True
     clipboard_sync: bool = True
@@ -128,7 +128,7 @@ class ProfileResponse(BaseModel):
     screen_width: int = 1920
     screen_height: int = 1080
     gpu_family: Literal["auto", "nvidia", "intel"] = "auto"
-    humanize: bool = False
+    humanize: bool = True
     human_preset: str = "default"
     geoip: bool = True
     clipboard_sync: bool = True

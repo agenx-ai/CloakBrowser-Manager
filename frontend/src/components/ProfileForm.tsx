@@ -63,7 +63,7 @@ export function ProfileForm({
     screen_width: 1920,
     screen_height: 1080,
     gpu_family: "auto",
-    humanize: false,
+    humanize: true,
     human_preset: "default",
     geoip: true,
     clipboard_sync: true,

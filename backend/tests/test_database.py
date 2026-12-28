@@ -152,7 +152,7 @@ def test_create_profile_defaults(tmp_db: Path):
     assert p["gpu_family"] == "auto"
     assert p["screen_width"] == 1920
     assert p["screen_height"] == 1080
-    assert p["humanize"] == 0
+    assert p["humanize"] == 1
     assert p["geoip"] == 1
     assert p["extension_paths"] == []
     assert p["allow_3p_cookies"] == 1

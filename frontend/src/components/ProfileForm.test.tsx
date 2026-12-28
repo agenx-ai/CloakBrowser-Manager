@@ -52,6 +52,24 @@ function renderForm(status: Profile["status"]) {
   return onDuplicate;
 }
 
+describe("ProfileForm defaults", () => {
+  it("enables human-like behavior by default for new profiles", () => {
+    render(
+      <ProfileForm
+        profile={null}
+        hostOs="linux"
+        viewerMode="vnc"
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    const checkbox = screen.getByLabelText(
+      /Human-like mouse, keyboard, and scroll behavior/,
+    ) as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+  });
+});
+
 describe("ProfileForm duplicate split button", () => {
   afterEach(() => vi.unstubAllGlobals());
 
