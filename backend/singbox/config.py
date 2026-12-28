@@ -3,11 +3,24 @@
 from __future__ import annotations
 
 import copy
+import os
 from typing import Any
 
 
 class SingboxConfigError(ValueError):
     """Invalid sing-box JSON configuration."""
+
+
+UPSTREAM_PROXY_ENV = "SINGBOX_UPSTREAM_PROXY"
+UPSTREAM_PROXY_TAG = "upstream-proxy"
+_UPSTREAM_PROXY_OUTBOUND_TYPES = {
+    "vless",
+    "vmess",
+    "trojan",
+    "shadowsocks",
+    "socks",
+    "http",
+}
 
 
 DEFAULT_VLESS_TEMPLATE: dict[str, Any] = {
@@ -136,4 +149,58 @@ def normalize_config(config: Any, local_port: int) -> dict[str, Any]:
     if not route.get("final"):
         route["final"] = outbounds[0]["tag"]
     normalized["route"] = route
+    return normalized
+
+
+def upstream_proxy_url() -> str:
+    """Return the configured global upstream proxy URL, or empty when unset."""
+    return os.environ.get(UPSTREAM_PROXY_ENV, "").strip()
+
+
+def apply_upstream_proxy(
+    config: dict[str, Any], upstream_url: str | None = None
+) -> dict[str, Any]:
+    """Chain proxy outbounds through a global upstream SOCKS/HTTP proxy."""
+    url = (upstream_url if upstream_url is not None else upstream_proxy_url()).strip()
+    if not url:
+        return config
+    from .proxy_url import parse_proxy_url
+
+    try:
+        node = parse_proxy_url(url)
+    except SingboxConfigError as exc:
+        raise SingboxConfigError(f"invalid {UPSTREAM_PROXY_ENV}: {exc}") from exc
+    if node.protocol not in ("socks5", "http"):
+        raise SingboxConfigError(
+            f"{UPSTREAM_PROXY_ENV} must use socks5:// or http://"
+        )
+
+    normalized = copy.deepcopy(config)
+    outbounds = normalized.get("outbounds")
+    if not isinstance(outbounds, list) or not outbounds:
+        raise SingboxConfigError("outbounds must be a non-empty array")
+
+    tags = {
+        outbound.get("tag")
+        for outbound in outbounds
+        if isinstance(outbound, dict) and isinstance(outbound.get("tag"), str)
+    }
+    tag = UPSTREAM_PROXY_TAG
+    suffix = 1
+    while tag in tags:
+        tag = f"{UPSTREAM_PROXY_TAG}-{suffix}"
+        suffix += 1
+
+    attached = 0
+    for outbound in outbounds:
+        if not isinstance(outbound, dict):
+            continue
+        if str(outbound.get("type", "")).strip().lower() not in _UPSTREAM_PROXY_OUTBOUND_TYPES:
+            continue
+        if outbound.get("detour"):
+            continue
+        outbound["detour"] = tag
+        attached += 1
+    if attached:
+        outbounds.append(node.outbound(tag))
     return normalized

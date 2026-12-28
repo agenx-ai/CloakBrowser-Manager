@@ -22,6 +22,7 @@ from backend.license import provision
 from backend.singbox.config import (
     DEFAULT_VLESS_TEMPLATE,
     SingboxConfigError,
+    apply_upstream_proxy,
     normalize_config,
     template,
 )
@@ -83,6 +84,76 @@ def test_normalize_config_keeps_user_inbounds_and_routes():
 def test_normalize_config_rejects_bad_input(config, pattern):
     with pytest.raises(SingboxConfigError, match=pattern):
         normalize_config(config, 21000)
+
+
+def test_apply_upstream_proxy_chains_proxy_outbounds():
+    base = normalize_config(template(), 21000)
+    chained = apply_upstream_proxy(base, "socks5://10.20.35.182:1180")
+    assert "detour" not in base["outbounds"][0]
+    assert chained["outbounds"][0]["detour"] == "upstream-proxy"
+    assert chained["route"]["final"] == "vless-out"
+    assert chained["outbounds"][-1] == {
+        "type": "socks",
+        "tag": "upstream-proxy",
+        "server": "10.20.35.182",
+        "server_port": 1180,
+        "version": "5",
+    }
+
+    http_chained = apply_upstream_proxy(base, "http://user:pass@proxy.example:8080")
+    assert http_chained["outbounds"][-1] == {
+        "type": "http",
+        "tag": "upstream-proxy",
+        "server": "proxy.example",
+        "server_port": 8080,
+        "username": "user",
+        "password": "pass",
+    }
+
+
+def test_apply_upstream_proxy_skips_direct_and_existing_detour_and_avoids_tag_collision():
+    config = normalize_config(
+        {
+            "outbounds": [
+                {
+                    "type": "vless",
+                    "server": "a.example",
+                    "server_port": 443,
+                    "uuid": "11111111-1111-1111-1111-111111111111",
+                },
+                {"type": "socks", "tag": "upstream-proxy", "server": "other", "server_port": 1080},
+                {"type": "direct", "tag": "direct"},
+                {
+                    "type": "vless",
+                    "tag": "manual",
+                    "server": "b.example",
+                    "server_port": 443,
+                    "uuid": "22222222-2222-2222-2222-222222222222",
+                    "detour": "direct",
+                },
+            ],
+            "route": {"final": "outbound-0"},
+        },
+        21000,
+    )
+    chained = apply_upstream_proxy(config, "socks5://10.20.35.182:1180")
+    outbounds = {item.get("tag"): item for item in chained["outbounds"]}
+    assert outbounds["outbound-0"]["detour"] == "upstream-proxy-1"
+    assert "detour" not in outbounds["direct"]
+    assert outbounds["manual"]["detour"] == "direct"
+    assert outbounds["upstream-proxy-1"]["type"] == "socks"
+
+
+def test_apply_upstream_proxy_ignores_empty_and_rejects_invalid():
+    config = normalize_config(template(), 21000)
+    assert apply_upstream_proxy(config, "") is config
+    with pytest.raises(SingboxConfigError, match="SINGBOX_UPSTREAM_PROXY"):
+        apply_upstream_proxy(config, "ftp://proxy.example:21")
+    with pytest.raises(SingboxConfigError, match="socks5:// or http://"):
+        apply_upstream_proxy(
+            config,
+            "vless://11111111-1111-1111-1111-111111111111@vpn.example.com:443",
+        )
 
 
 # ── Proxy URL parsing ────────────────────────────────────────────────────────
@@ -308,6 +379,39 @@ def test_singbox_manager_auto_start_and_failure(tmp_db: Path, tmp_path: Path, mo
             asyncio.run(manager2.start(row["id"], row=row))
     finally:
         sock.close()
+
+
+def test_singbox_manager_applies_global_upstream_proxy_from_env(
+    tmp_db: Path, tmp_path: Path, monkeypatch
+):
+    binary = tmp_path / "fake-sing-box"
+    _write_fake_singbox(binary)
+    monkeypatch.setenv("SINGBOX_BINARY", str(binary))
+    monkeypatch.delenv("SINGBOX_UPSTREAM_PROXY", raising=False)
+    manager = SingboxManager(lambda: tmp_db)
+    port = manager.allocate_local_port(set())
+    row = db.create_singbox_config("upstream", "socks5://127.0.0.1:1080", template(), port)
+
+    async def scenario():
+        await manager.start(row["id"], row=row)
+        direct = json.loads(manager.config_path(row["id"]).read_text())
+        assert all("detour" not in item for item in direct["outbounds"])
+        await manager.stop(row["id"])
+
+        monkeypatch.setenv("SINGBOX_UPSTREAM_PROXY", "socks5://10.20.35.182:1180")
+        await manager.start(row["id"], row=row)
+        chained = json.loads(manager.config_path(row["id"]).read_text())
+        assert chained["outbounds"][0]["detour"] == "upstream-proxy"
+        assert chained["outbounds"][-1]["server"] == "10.20.35.182"
+        assert chained["outbounds"][-1]["server_port"] == 1180
+        await manager.stop(row["id"])
+
+        monkeypatch.setenv("SINGBOX_UPSTREAM_PROXY", "ftp://10.20.35.182:21")
+        with pytest.raises(SingboxError, match="SINGBOX_UPSTREAM_PROXY"):
+            await manager.start(row["id"], row=row)
+        await manager.shutdown()
+
+    asyncio.run(scenario())
 
 
 # ── Database migration ───────────────────────────────────────────────────────

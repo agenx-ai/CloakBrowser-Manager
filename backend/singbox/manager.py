@@ -12,7 +12,11 @@ import socket
 import time
 from pathlib import Path
 
-from .config import SingboxConfigError, normalize_config
+from .config import (
+    SingboxConfigError,
+    apply_upstream_proxy,
+    normalize_config,
+)
 
 logger = logging.getLogger("cloakbrowser.manager.singbox")
 
@@ -162,6 +166,7 @@ class SingboxManager:
         port = int(row["local_port"])
         try:
             normalized = normalize_config(row["config"], port)
+            normalized = apply_upstream_proxy(normalized)
         except SingboxConfigError as exc:
             raise SingboxError(str(exc)) from exc
 
