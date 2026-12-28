@@ -438,6 +438,70 @@ def test_service_inventory_lists_keyless_and_uninstalled_state(tmp_path: Path, m
     assert pro["installed"] is False and pro["has_table_key"] is True
 
 
+def test_download_strips_authorization_on_cross_origin_redirect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    seen = {"initial": [], "redirected": []}
+
+    class SignedHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen["redirected"].append((self.path, self.headers.get("Authorization")))
+            body = b"presigned-bytes"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    signed = ThreadingHTTPServer(("127.0.0.1", 0), SignedHandler)
+    threading.Thread(target=signed.serve_forever, daemon=True).start()
+    signed_url = (
+        f"http://127.0.0.1:{signed.server_port}/object?X-Amz-Signature=abc"
+    )
+
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen["initial"].append(self.headers.get("Authorization"))
+            self.send_response(302)
+            self.send_header("Location", signed_url)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    redirect = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+    threading.Thread(target=redirect.serve_forever, daemon=True).start()
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+
+    dest = tmp_path / "archive.bin"
+    try:
+        provision._download_to_file(
+            f"http://127.0.0.1:{redirect.server_port}/api/download/158.0.1.1.1",
+            dest,
+            headers={
+                "Authorization": "Bearer secret",
+                "X-Platform": "linux-x64",
+            },
+        )
+    finally:
+        redirect.shutdown()
+        signed.shutdown()
+        redirect.server_close()
+        signed.server_close()
+
+    assert seen["initial"] == ["Bearer secret"]
+    assert seen["redirected"] == [("/object?X-Amz-Signature=abc", None)]
+    assert dest.read_bytes() == b"presigned-bytes"
+
+
 # ── Claim flow ───────────────────────────────────────────────────────────────
 
 

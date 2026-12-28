@@ -11,6 +11,7 @@ import shutil
 import stat
 import tarfile
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import zipfile
@@ -337,6 +338,28 @@ def verify_official_manifest(
     return expected
 
 
+class _DownloadRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Drop bearer credentials before following a cross-origin download redirect.
+
+    The official download endpoint redirects to a presigned object-storage URL.
+    Sending the Authorization header there conflicts with the presigned query
+    signature (S3 rejects requests carrying both auth mechanisms).
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is None:
+            return None
+        old = urllib.parse.urlsplit(req.full_url)
+        new = urllib.parse.urlsplit(redirected.full_url)
+        if (old.scheme.lower(), old.netloc.lower()) != (
+            new.scheme.lower(),
+            new.netloc.lower(),
+        ):
+            redirected.remove_header("Authorization")
+        return redirected
+
+
 def _download_to_file(
     url: str,
     dest: Path,
@@ -348,8 +371,9 @@ def _download_to_file(
     request = urllib.request.Request(url, method="GET")
     for key, value in (headers or {}).items():
         request.add_header(key, value)
+    opener = urllib.request.build_opener(_DownloadRedirectHandler())
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with opener.open(request, timeout=timeout) as response:
             try:
                 total = int(response.headers.get("Content-Length", "0") or "0")
             except ValueError:
