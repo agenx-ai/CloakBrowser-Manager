@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef, type ReactNode } from "react";
+import { useState, useCallback, useEffect, useRef, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
   Lock,
   PanelLeftClose,
@@ -18,7 +18,6 @@ import {
   type SystemStatus,
   type UpdateInfo,
   type LaunchDenial,
-  type RuntimeConfig,
   type SingboxConfig,
   type KernelInfo,
 } from "./lib/api";
@@ -40,9 +39,34 @@ type AuthState = "checking" | "required" | "ok" | "error";
 type View = "empty" | "create" | "edit" | "view";
 type Page = "profiles" | "proxies" | "kernels";
 
-const DEFAULT_RUNTIME_CONFIG: RuntimeConfig = {
-  sidebar_width: "16rem",
-};
+const SIDEBAR_WIDTH_STORAGE_KEY = "cloakbrowser.sidebarWidth";
+const DEFAULT_SIDEBAR_WIDTH_PX = 256;
+const MIN_SIDEBAR_WIDTH_PX = 200;
+const MAX_SIDEBAR_WIDTH_PX = 560;
+
+function clampSidebarWidth(value: number): number {
+  return Math.min(MAX_SIDEBAR_WIDTH_PX, Math.max(MIN_SIDEBAR_WIDTH_PX, Math.round(value)));
+}
+
+function sidebarWidthFromCss(value: string): number {
+  const match = /^(\d+(?:\.\d+)?)(px|rem|em|vw)$/.exec(value.trim());
+  if (!match) return DEFAULT_SIDEBAR_WIDTH_PX;
+  const amount = Number(match[1]);
+  if (match[2] === "px") return clampSidebarWidth(amount);
+  if (match[2] === "vw") return clampSidebarWidth((amount / 100) * window.innerWidth);
+  return clampSidebarWidth(amount * 16);
+}
+
+function storedSidebarWidth(): number | null {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
+    if (!raw) return null;
+    const value = Number(raw);
+    return Number.isFinite(value) ? clampSidebarWidth(value) : null;
+  } catch {
+    return null;
+  }
+}
 
 export default function App() {
   const [authState, setAuthState] = useState<AuthState>("checking");
@@ -134,7 +158,49 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
   const [launchError, setLaunchError] = useState<LaunchDenial | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [stopped, setStopped] = useState(false);
-  const [runtimeConfig, setRuntimeConfig] = useState<RuntimeConfig>(DEFAULT_RUNTIME_CONFIG);
+  const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH_PX);
+  const sidebarWidthRef = useRef(sidebarWidth);
+  sidebarWidthRef.current = sidebarWidth;
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => resizeCleanupRef.current?.(), []);
+
+  const handleSidebarResizeStart = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const startX = event.clientX;
+      const startWidth = sidebarWidthRef.current;
+      resizeCleanupRef.current?.();
+      const previousCursor = document.body.style.cursor;
+      const previousUserSelect = document.body.style.userSelect;
+      document.body.style.cursor = "col-resize";
+      document.body.style.userSelect = "none";
+      const onMove = (ev: PointerEvent) => {
+        const next = clampSidebarWidth(startWidth + ev.clientX - startX);
+        sidebarWidthRef.current = next;
+        setSidebarWidth(next);
+      };
+      const stop = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", stop);
+        window.removeEventListener("pointercancel", stop);
+        document.body.style.cursor = previousCursor;
+        document.body.style.userSelect = previousUserSelect;
+        resizeCleanupRef.current = null;
+        try {
+          window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(sidebarWidthRef.current));
+        } catch {
+          // Storage may be unavailable (private mode); the width still applies this session.
+        }
+      };
+      resizeCleanupRef.current = stop;
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", stop);
+      window.addEventListener("pointercancel", stop);
+    },
+    [],
+  );
 
   const handleQuit = useCallback(async () => {
     if (!window.confirm("Quit CloakBrowser Manager? This stops the server and closes all running profiles.")) {
@@ -200,9 +266,10 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
 
     api.getConfig()
       .then((config) => {
-        if (!cancelled) {
-          setRuntimeConfig({ ...DEFAULT_RUNTIME_CONFIG, ...config });
-        }
+        if (cancelled) return;
+        const nextWidth = storedSidebarWidth() ?? sidebarWidthFromCss(config.sidebar_width);
+        sidebarWidthRef.current = nextWidth;
+        setSidebarWidth(nextWidth);
       })
       .catch((err) => {
         console.warn("[config] failed to load runtime config:", err);
@@ -363,20 +430,33 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
       )}
       <div className="flex-1 flex min-h-0">
       {/* Sidebar */}
-      {page === "profiles" && sidebarOpen && (
-        <div
-          aria-label="Profile sidebar"
-          className="border-r border-border bg-surface-1 flex-shrink-0"
-          style={{ width: runtimeConfig.sidebar_width }}
-        >
-          <ProfileList
-            profiles={profiles}
-            selectedId={selectedId}
-            onSelect={handleSelect}
-            onNew={handleNew}
-            onReorder={reorder}
+      {sidebarOpen && (
+        <>
+          <div
+            aria-label="Profile sidebar"
+            className="border-r border-border bg-surface-1 flex-shrink-0 min-w-0"
+            style={{ width: `${sidebarWidth}px` }}
+          >
+            <ProfileList
+              profiles={profiles}
+              selectedId={selectedId}
+              onSelect={handleSelect}
+              onNew={handleNew}
+              onReorder={reorder}
+            />
+          </div>
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize profile sidebar"
+            aria-valuemin={MIN_SIDEBAR_WIDTH_PX}
+            aria-valuemax={MAX_SIDEBAR_WIDTH_PX}
+            aria-valuenow={sidebarWidth}
+            title="Drag to resize sidebar"
+            onPointerDown={handleSidebarResizeStart}
+            className="w-1 flex-shrink-0 cursor-col-resize touch-none bg-transparent transition-colors hover:bg-accent/50"
           />
-        </div>
+        </>
       )}
 
       {/* Main panel */}
@@ -384,15 +464,13 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
         {/* Top bar */}
         <div className="flex items-center justify-between px-4 py-2 border-b border-border bg-surface-1">
           <div className="flex items-center gap-3">
-            {page === "profiles" && (
-              <button
-                onClick={() => setSidebarOpen(!sidebarOpen)}
-                className="text-gray-500 hover:text-gray-300 p-1"
-                title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
-              >
-                {sidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeft className="h-4 w-4" />}
-              </button>
-            )}
+            <button
+              onClick={() => setSidebarOpen(!sidebarOpen)}
+              className="text-gray-500 hover:text-gray-300 p-1"
+              title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+            >
+              {sidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeft className="h-4 w-4" />}
+            </button>
             <nav
               aria-label="Sections"
               className="flex items-center gap-0.5 rounded-md bg-surface-2 p-0.5"

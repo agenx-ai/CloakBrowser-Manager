@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { api } from "./lib/api";
@@ -57,11 +57,42 @@ beforeEach(() => {
 
 describe("App", () => {
   it("applies the configured sidebar width", async () => {
+    window.localStorage.clear();
     render(<App />);
 
     const sidebar = await screen.findByLabelText("Profile sidebar");
 
     await waitFor(() => expect(mockApi.getConfig).toHaveBeenCalled());
-    await waitFor(() => expect(sidebar.getAttribute("style")).toContain("width: 20rem"));
+    await waitFor(() => expect(sidebar.getAttribute("style")).toContain("width: 320px"));
+  });
+
+  it("keeps the profile sidebar visible on Proxies and Kernels pages", async () => {
+    window.localStorage.clear();
+    vi.spyOn(api, "listSingboxConfigs").mockRejectedValue(new Error("skip"));
+    vi.spyOn(api, "getSingboxStatus").mockRejectedValue(new Error("skip"));
+    vi.spyOn(api, "listKernels").mockRejectedValue(new Error("skip"));
+    vi.spyOn(api, "getLicenseStatus").mockRejectedValue(new Error("skip"));
+    render(<App />);
+
+    const sidebar = await screen.findByLabelText("Profile sidebar");
+    fireEvent.click(screen.getByRole("button", { name: "Proxies" }));
+    expect(screen.getByLabelText("Profile sidebar")).toBe(sidebar);
+    fireEvent.click(screen.getByRole("button", { name: "Kernels" }));
+    expect(screen.getByLabelText("Profile sidebar")).toBe(sidebar);
+  });
+
+  it("resizes the sidebar by dragging its separator", async () => {
+    window.localStorage.clear();
+    render(<App />);
+    const sidebar = await screen.findByLabelText("Profile sidebar");
+    await waitFor(() => expect(sidebar.getAttribute("style")).toContain("width: 320px"));
+    const handle = screen.getByRole("separator", {
+      name: "Resize profile sidebar",
+    });
+    fireEvent.pointerDown(handle, { button: 0, clientX: 320 });
+    fireEvent.pointerMove(window, { clientX: 400 });
+    fireEvent.pointerUp(window, { clientX: 400 });
+    await waitFor(() => expect(sidebar.getAttribute("style")).toContain("width: 400px"));
+    expect(window.localStorage.getItem("cloakbrowser.sidebarWidth")).toBe("400");
   });
 });
