@@ -113,6 +113,28 @@ describe("ProfileForm defaults", () => {
   });
 });
 
+describe("ProfileForm read-only mode", () => {
+  it("shows running configuration as read-only", () => {
+    render(
+      <ProfileForm
+        profile={profile("running")}
+        hostOs="linux"
+        viewerMode="vnc"
+        readOnly
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByText(/Configuration is read-only until the profile is stopped/),
+    ).toBeTruthy();
+    const name = screen.getByDisplayValue("Work") as HTMLInputElement;
+    expect((name.closest("fieldset") as HTMLFieldSetElement).disabled).toBe(true);
+    const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+  });
+});
+
 describe("ProfileForm duplicate split button", () => {
   afterEach(() => vi.unstubAllGlobals());
 

@@ -36,7 +36,8 @@ import { ProxiesPage } from "./components/ProxiesPage";
 import { KernelsPage } from "./components/KernelsPage";
 
 type AuthState = "checking" | "required" | "ok" | "error";
-type View = "empty" | "create" | "edit" | "view";
+type View = "empty" | "create" | "edit";
+type ProfileTab = "config" | "browser";
 type Page = "profiles" | "proxies" | "kernels";
 
 const SIDEBAR_WIDTH_STORAGE_KEY = "cloakbrowser.sidebarWidth";
@@ -149,6 +150,7 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
   const [page, setPage] = useState<Page>("profiles");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [view, setView] = useState<View>("empty");
+  const [profileTab, setProfileTab] = useState<ProfileTab>("config");
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [singboxConfigs, setSingboxConfigs] = useState<SingboxConfig[]>([]);
   const [kernels, setKernels] = useState<KernelInfo[]>([]);
@@ -282,6 +284,12 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
 
   const selected = profiles.find((p) => p.id === selectedId) ?? null;
 
+  useEffect(() => {
+    if (view === "edit" && selected && selected.status !== "running" && profileTab === "browser") {
+      setProfileTab("config");
+    }
+  }, [view, selected, profileTab]);
+
   // Switching profiles clears the banner (like X); a post-handshake denial
   // (profile.last_error, arriving via the poll) shows only while its own
   // profile stays selected, never carried across a switch.
@@ -302,13 +310,15 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
     setPage("profiles");
     setSelectedId(id);
     const profile = profiles.find((p) => p.id === id);
-    setView(profile?.status === "running" ? "view" : "edit");
+    setView("edit");
+    setProfileTab(profile?.status === "running" ? "browser" : "config");
   }, [profiles]);
 
   const handleNew = useCallback(() => {
     setPage("profiles");
     setSelectedId(null);
     setView("create");
+    setProfileTab("config");
   }, []);
 
   const handleCreate = useCallback(async (data: ProfileCreateData) => {
@@ -316,6 +326,7 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
     if (profile) {
       setSelectedId(profile.id);
       setView("edit");
+      setProfileTab("config");
     }
   }, [create]);
 
@@ -336,7 +347,10 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
     setLaunchError(null);
     try {
       const result = await launch(selectedId);
-      if (result) setView("view");
+      if (result) {
+        setView("edit");
+        setProfileTab("browser");
+      }
     } catch (err) {
       // A license denial (out of seats, bad/expired key) → 402/403 with a
       // structured detail; surface it in the top banner.
@@ -359,6 +373,7 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
     if (!selectedId) return;
     await stop(selectedId);
     setView("edit");
+    setProfileTab("config");
   }, [selectedId, stop]);
 
   const handleReset = useCallback(async () => {
@@ -373,6 +388,7 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
     if (profile) {
       setSelectedId(profile.id);
       setView("edit");
+      setProfileTab("config");
     }
   }, [selectedId, duplicate]);
 
@@ -383,7 +399,7 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
   }, [selectedId, update]);
 
   const handleVncDisconnect = useCallback(() => {
-    setView("edit");
+    setProfileTab("config");
   }, []);
 
   if (loading) {
@@ -606,43 +622,89 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
               )}
 
               {view === "edit" && selected && (
-                <ProfileForm
-                  profile={selected}
-                  hostOs={systemStatus?.host_os ?? null}
-                  viewerMode={systemStatus?.viewer_mode ?? null}
-                  onSave={handleUpdate}
-                  onDelete={handleDelete}
-                  onReset={handleReset}
-                  onDuplicate={handleDuplicate}
-                  onCancel={() => {
-                    setSelectedId(null);
-                    setView("empty");
-                  }}
-                  singboxConfigs={singboxConfigs}
-                  kernels={kernels}
-                />
-              )}
-
-              {view === "view" && selected && selected.status === "running" && (
-                selected.viewer_mode === "vnc" ? (
-                  <ProfileViewer
-                    key={selected.id}
-                    profileId={selected.id}
-                    profileName={selected.name}
-                    cdpUrl={selected.cdp_url}
-                    clipboardSync={selected.clipboard_sync}
-                    onClipboardSyncChange={handleClipboardSyncChange}
-                    onDisconnect={handleVncDisconnect}
-                  />
-                ) : (
-                  <NativeWindowStatus
-                    key={selected.id}
-                    profileId={selected.id}
-                    profileName={selected.name}
-                    cdpUrl={selected.cdp_url}
-                    capturePreview={selected.capture_preview}
-                  />
-                )
+                <div className="flex h-full min-h-0 flex-col">
+                  <div
+                    role="tablist"
+                    aria-label="Profile view"
+                    className="flex items-center gap-1 border-b border-border bg-surface-1 px-4 pt-2"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={profileTab === "config"}
+                      onClick={() => setProfileTab("config")}
+                      className={`rounded-t border-b-2 px-3 py-1.5 text-xs font-medium transition-colors ${
+                        profileTab === "config"
+                          ? "border-accent text-gray-100"
+                          : "border-transparent text-gray-500 hover:text-gray-300"
+                      }`}
+                    >
+                      Configuration
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={profileTab === "browser"}
+                      disabled={selected.status !== "running"}
+                      title={
+                        selected.status === "running"
+                          ? undefined
+                          : "Start the profile to open the browser"
+                      }
+                      onClick={() => setProfileTab("browser")}
+                      className={`rounded-t border-b-2 px-3 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                        profileTab === "browser"
+                          ? "border-accent text-gray-100"
+                          : "border-transparent text-gray-500 hover:text-gray-300"
+                      }`}
+                    >
+                      Browser
+                    </button>
+                  </div>
+                  <div
+                    className={`min-h-0 flex-1 ${
+                      profileTab === "browser" ? "overflow-hidden" : "overflow-y-auto overscroll-contain"
+                    }`}
+                  >
+                    {profileTab === "config" ? (
+                      <ProfileForm
+                        key={selected.id}
+                        profile={selected}
+                        hostOs={systemStatus?.host_os ?? null}
+                        viewerMode={systemStatus?.viewer_mode ?? null}
+                        readOnly={selected.status === "running"}
+                        onSave={handleUpdate}
+                        onDelete={handleDelete}
+                        onReset={handleReset}
+                        onDuplicate={handleDuplicate}
+                        onCancel={() => {
+                          setSelectedId(null);
+                          setView("empty");
+                        }}
+                        singboxConfigs={singboxConfigs}
+                        kernels={kernels}
+                      />
+                    ) : selected.viewer_mode === "vnc" ? (
+                      <ProfileViewer
+                        key={selected.id}
+                        profileId={selected.id}
+                        profileName={selected.name}
+                        cdpUrl={selected.cdp_url}
+                        clipboardSync={selected.clipboard_sync}
+                        onClipboardSyncChange={handleClipboardSyncChange}
+                        onDisconnect={handleVncDisconnect}
+                      />
+                    ) : (
+                      <NativeWindowStatus
+                        key={selected.id}
+                        profileId={selected.id}
+                        profileName={selected.name}
+                        cdpUrl={selected.cdp_url}
+                        capturePreview={selected.capture_preview}
+                      />
+                    )}
+                  </div>
+                </div>
               )}
             </>
           )}

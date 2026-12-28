@@ -716,6 +716,38 @@ async def test_proxy_endpoint(req: ProxyTestRequest):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+_RUNNING_EDITABLE_PROFILE_FIELDS = frozenset(
+    {"name", "tags", "notes", "auto_launch", "clipboard_sync"}
+)
+_PROFILE_BOOL_FIELDS = frozenset(
+    {
+        "humanize",
+        "geoip",
+        "clipboard_sync",
+        "auto_launch",
+        "allow_3p_cookies",
+        "capture_preview",
+        "restore_session",
+        "transparent_proxy",
+        "portable_cookies",
+    }
+)
+
+
+def _normalize_profile_field(key: str, value):
+    if key == "tags":
+        return sorted(
+            (
+                item.get("tag") if isinstance(item, dict) else getattr(item, "tag", None),
+                item.get("color") if isinstance(item, dict) else getattr(item, "color", None),
+            )
+            for item in (value or [])
+        )
+    if key in _PROFILE_BOOL_FIELDS:
+        return bool(value)
+    return value
+
+
 def _validate_profile_references(
     browser_version: str | None,
     singbox_config_id: str | None,
@@ -764,22 +796,35 @@ async def get_profile(profile_id: str):
 
 @app.put("/api/profiles/{profile_id}", response_model=ProfileResponse)
 async def update_profile(profile_id: str, req: ProfileUpdate):
+    current = db.get_profile(profile_id)
+    if not current:
+        raise HTTPException(status_code=404, detail="Profile not found")
     # Only pass fields that were explicitly set
     data = req.model_dump(exclude_unset=True)
     if req.singbox_config_id and "transparent_proxy" not in req.model_fields_set:
         data["transparent_proxy"] = True
+    tags = data.pop("tags", None)
+    if tags is not None:
+        data["tags"] = [t.model_dump() if hasattr(t, "model_dump") else t for t in tags]
+    if profile_id in browser_mgr.running:
+        blocked = sorted(
+            key
+            for key, value in data.items()
+            if key not in _RUNNING_EDITABLE_PROFILE_FIELDS
+            and _normalize_profile_field(key, value)
+            != _normalize_profile_field(key, current.get(key))
+        )
+        if blocked:
+            raise HTTPException(
+                status_code=409,
+                detail="Stop the profile before changing: " + ", ".join(blocked),
+            )
     if "browser_version" in data or "singbox_config_id" in data:
-        current = db.get_profile(profile_id)
-        if not current:
-            raise HTTPException(status_code=404, detail="Profile not found")
         _validate_profile_references(
             data.get("browser_version", current.get("browser_version")),
             data.get("singbox_config_id", current.get("singbox_config_id")),
             current=current,
         )
-    tags = data.pop("tags", None)
-    if tags is not None:
-        data["tags"] = [t.model_dump() if hasattr(t, "model_dump") else t for t in tags]
     profile = db.update_profile(profile_id, **data)
     if not profile:
         raise HTTPException(status_code=404, detail="Profile not found")

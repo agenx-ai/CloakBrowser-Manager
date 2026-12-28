@@ -24,6 +24,14 @@ vi.mock("./hooks/useProfiles", () => ({
   useProfiles: vi.fn(),
 }));
 
+vi.mock("./components/ProfileViewer", () => ({
+  ProfileViewer: () => <div>VNC viewer</div>,
+}));
+
+vi.mock("./components/NativeWindowStatus", () => ({
+  NativeWindowStatus: () => <div>Native window</div>,
+}));
+
 const mockApi = api as typeof api & {
   authStatus: ReturnType<typeof vi.fn>;
   getConfig: ReturnType<typeof vi.fn>;
@@ -79,6 +87,83 @@ describe("App", () => {
     expect(screen.getByLabelText("Profile sidebar")).toBe(sidebar);
     fireEvent.click(screen.getByRole("button", { name: "Kernels" }));
     expect(screen.getByLabelText("Profile sidebar")).toBe(sidebar);
+  });
+
+  it("keeps configuration view accessible while a profile is running", async () => {
+    window.localStorage.clear();
+    const runningProfile = {
+      id: "running-1",
+      name: "Running Profile",
+      fingerprint_seed: 1,
+      proxy: null,
+      timezone: null,
+      locale: null,
+      screen_width: 1920,
+      screen_height: 1080,
+      gpu_family: "auto",
+      humanize: true,
+      human_preset: "default",
+      geoip: true,
+      clipboard_sync: true,
+      auto_launch: false,
+      color_scheme: null,
+      launch_args: [],
+      extension_paths: [],
+      allow_3p_cookies: true,
+      search_engine: "google",
+      capture_preview: true,
+      restore_session: true,
+      transparent_proxy: true,
+      portable_cookies: false,
+      notes: null,
+      browser_version: null,
+      singbox_config_id: null,
+      user_data_dir: "/data/profiles/running-1",
+      created_at: "",
+      updated_at: "",
+      tags: [],
+      status: "running",
+      runtime_mode: "docker",
+      viewer_mode: "vnc",
+      vnc_ws_port: 6100,
+      cdp_url: null,
+      last_error: null,
+    };
+    mockUseProfiles.mockReturnValue({
+      profiles: [runningProfile],
+      loading: false,
+      error: null,
+      refresh: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      reorder: vi.fn(),
+      launch: vi.fn(),
+      stop: vi.fn(),
+      reset: vi.fn(),
+      duplicate: vi.fn(),
+    });
+    vi.spyOn(api, "listSingboxConfigs").mockRejectedValue(new Error("skip"));
+    vi.spyOn(api, "listKernels").mockRejectedValue(new Error("skip"));
+    render(<App />);
+
+    fireEvent.click(await screen.findByText("Running Profile"));
+
+    const browserTab = screen.getByRole("tab", { name: "Browser" });
+    const configTab = screen.getByRole("tab", { name: "Configuration" });
+    expect(browserTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("VNC viewer")).toBeTruthy();
+
+    fireEvent.click(configTab);
+
+    await waitFor(() =>
+      expect(screen.getByText(/Configuration is read-only until the profile is stopped/)).toBeTruthy(),
+    );
+    const name = screen.getByDisplayValue("Running Profile") as HTMLInputElement;
+    expect((name.closest("fieldset") as HTMLFieldSetElement).disabled).toBe(true);
+    expect(
+      (screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
   });
 
   it("resizes the sidebar by dragging its separator", async () => {

@@ -114,6 +114,46 @@ def test_update_profile_not_found(app_client: TestClient):
     assert resp.status_code == 404
 
 
+def test_update_running_profile_blocks_launch_fields_and_allows_live_fields(
+    app_client: TestClient,
+):
+    create = app_client.post("/api/profiles", json={"name": "Running Edit"})
+    pid = create.json()["id"]
+    main.browser_mgr.running[pid] = MagicMock(spec=RunningProfile)
+    try:
+        blocked = app_client.put(f"/api/profiles/{pid}", json={"timezone": "Asia/Tokyo"})
+        assert blocked.status_code == 409
+        assert "timezone" in blocked.json()["detail"]
+
+        blocked_bool = app_client.put(f"/api/profiles/{pid}", json={"humanize": False})
+        assert blocked_bool.status_code == 409
+        assert "humanize" in blocked_bool.json()["detail"]
+
+        allowed = app_client.put(
+            f"/api/profiles/{pid}",
+            json={
+                "name": "Renamed While Running",
+                "notes": "live note",
+                "tags": [{"tag": "live", "color": "#fff"}],
+                "auto_launch": True,
+            },
+        )
+        assert allowed.status_code == 200
+        body = allowed.json()
+        assert body["name"] == "Renamed While Running"
+        assert body["notes"] == "live note"
+        assert body["tags"] == [{"tag": "live", "color": "#fff"}]
+        assert body["auto_launch"] is True
+
+        clipboard = app_client.put(
+            f"/api/profiles/{pid}", json={"clipboard_sync": False}
+        )
+        assert clipboard.status_code == 200
+        assert clipboard.json()["clipboard_sync"] is False
+    finally:
+        main.browser_mgr.running.pop(pid, None)
+
+
 def test_delete_profile(app_client: TestClient):
     create = app_client.post("/api/profiles", json={"name": "Delete Me"})
     pid = create.json()["id"]

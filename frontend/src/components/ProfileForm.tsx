@@ -22,6 +22,7 @@ interface ProfileFormProps {
   onCancel: () => void;
   singboxConfigs?: SingboxConfig[];
   kernels?: KernelInfo[];
+  readOnly?: boolean;
 }
 
 const RESOLUTION_PRESETS: Record<string, { width: number; height: number }> = {
@@ -55,6 +56,7 @@ export function ProfileForm({
   onCancel,
   singboxConfigs = [],
   kernels = [],
+  readOnly = false,
 }: ProfileFormProps) {
   const isEdit = profile !== null;
 
@@ -169,7 +171,7 @@ export function ProfileForm({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.name.trim()) return;
+    if (readOnly || !form.name.trim()) return;
     setSaving(true);
     try {
       await onSave(form);
@@ -367,7 +369,8 @@ export function ProfileForm({
             <button
               type="button"
               onClick={handleReset}
-              disabled={resetting || resetDone}
+              disabled={readOnly || resetting || resetDone}
+              title={readOnly ? "Stop the profile before resetting it" : undefined}
               className="btn-secondary flex items-center gap-1.5"
             >
               {resetDone ? <Check className="h-3.5 w-3.5" /> : <RotateCcw className="h-3.5 w-3.5" />}
@@ -378,7 +381,8 @@ export function ProfileForm({
             <button
               type="button"
               onClick={handleDelete}
-              disabled={deleting}
+              disabled={readOnly || deleting}
+              title={readOnly ? "Stop the profile before deleting it" : undefined}
               className="btn-danger flex items-center gap-1.5"
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -390,14 +394,25 @@ export function ProfileForm({
           <button type="button" onClick={onCancel} className="btn-secondary">
             Cancel
           </button>
-          <button type="submit" disabled={saving || saved} className="btn-primary flex items-center gap-1.5">
+          <button
+            type="submit"
+            disabled={readOnly || saving || saved}
+            title={readOnly ? "Stop the profile before editing its configuration" : undefined}
+            className="btn-primary flex items-center gap-1.5"
+          >
             {saved ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
             <span>{saved ? "Saved" : saving ? "Saving..." : isEdit ? "Save" : "Create"}</span>
           </button>
         </div>
       </div>
 
-      <div className="space-y-5">
+      {readOnly && (
+        <div className="mb-4 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+          This profile is running. Configuration is read-only until the profile is stopped.
+        </div>
+      )}
+
+      <fieldset disabled={readOnly} className="m-0 min-w-0 border-0 p-0 space-y-5">
         {/* Last preview — the last frame captured before the browser stopped */}
         {isEdit && !previewError && (
           <section>
@@ -944,7 +959,7 @@ export function ProfileForm({
             placeholder="Optional notes about this profile..."
           />
         </section>
-      </div>
+      </fieldset>
 
     </form>
   );
