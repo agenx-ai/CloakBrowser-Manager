@@ -15,7 +15,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import type { Profile } from "../lib/api";
+import type { KernelInfo, Profile, SingboxConfig } from "../lib/api";
 import { StatusIndicator } from "./StatusIndicator";
 
 interface ProfileListProps {
@@ -24,6 +24,8 @@ interface ProfileListProps {
   onSelect: (id: string) => void;
   onNew: () => void;
   onReorder: (orderedIds: string[]) => void;
+  singboxConfigs?: SingboxConfig[];
+  kernels?: KernelInfo[];
 }
 
 interface RowProps {
@@ -31,6 +33,8 @@ interface RowProps {
   selected: boolean;
   draggable: boolean;
   onSelect: (id: string) => void;
+  singboxConfigs: SingboxConfig[];
+  kernels: KernelInfo[];
 }
 
 function getProfileSearchText(profile: Profile): string {
@@ -78,9 +82,58 @@ function filterButtonClass(active: boolean): string {
   ].join(" ");
 }
 
-function SortableProfileRow({ profile, selected, draggable, onSelect }: RowProps) {
+function formatProxyLabel(profile: Profile, singboxConfigs: SingboxConfig[]): string {
+  if (profile.singbox_config_id) {
+    const config = singboxConfigs.find((item) => item.id === profile.singbox_config_id);
+    return config?.name || "sing-box";
+  }
+  if (!profile.proxy) return "Direct";
+  try {
+    return new URL(profile.proxy).host || profile.proxy;
+  } catch {
+    return (
+      profile.proxy
+        .replace(/^[a-z][a-z0-9+.-]*:\/\//i, "")
+        .replace(/^[^@/]+@/, "")
+        .split(/[/?#]/)[0] || "Proxy"
+    );
+  }
+}
+
+function SortableProfileRow({
+  profile,
+  selected,
+  draggable,
+  onSelect,
+  singboxConfigs,
+  kernels,
+}: RowProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
     useSortable({ id: profile.id, disabled: !draggable });
+
+  const activeKernel = kernels.find((kernel) => kernel.active)?.version;
+  const timezone = profile.timezone || "TZ auto";
+  const locale = profile.locale || "Locale auto";
+  const kernelLabel = profile.browser_version || activeKernel || "Kernel auto";
+  const proxyLabel = formatProxyLabel(profile, singboxConfigs);
+  const meta = [timezone, locale, kernelLabel, proxyLabel].join(" · ");
+  const title = [
+    `Timezone: ${profile.timezone || "Auto"}`,
+    `Locale: ${profile.locale || "Auto"}`,
+    `Kernel: ${
+      profile.browser_version
+        ? `${profile.browser_version} (pinned)`
+        : activeKernel
+          ? `${activeKernel} (active)`
+          : "Auto"
+    }`,
+    `Proxy: ${proxyLabel}`,
+    profile.tags.length > 0 ? `Tags: ${profile.tags.map((tag) => tag.tag).join(", ")}` : null,
+    profile.notes ? `Notes: ${profile.notes}` : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const visibleTags = profile.tags.slice(0, 3);
 
   return (
     <button
@@ -89,7 +142,8 @@ function SortableProfileRow({ profile, selected, draggable, onSelect }: RowProps
       onClick={() => onSelect(profile.id)}
       {...attributes}
       {...listeners}
-      className={`w-full text-left px-3 py-1 rounded-md mb-1 transition-colors ${
+      title={title}
+      className={`w-full text-left px-3 py-1.5 rounded-md mb-1 transition-colors ${
         draggable ? "cursor-grab active:cursor-grabbing" : ""
       } ${isDragging ? "opacity-50" : ""} ${
         selected
@@ -99,32 +153,39 @@ function SortableProfileRow({ profile, selected, draggable, onSelect }: RowProps
     >
       <div className="flex items-center gap-2">
         <StatusIndicator status={profile.status} />
-        <span className="text-sm font-medium truncate">{profile.name}</span>
+        <span className="min-w-0 flex-1 truncate text-sm font-medium">{profile.name}</span>
+        {visibleTags.length > 0 && (
+          <span className="ml-auto flex shrink-0 items-center gap-1">
+            {visibleTags.map((t) => (
+              <span
+                key={t.tag}
+                title={t.tag}
+                className="h-2 w-2 rounded-full bg-gray-500"
+                style={t.color ? { backgroundColor: t.color } : undefined}
+              />
+            ))}
+            {profile.tags.length > visibleTags.length && (
+              <span className="text-[10px] leading-none text-gray-500">
+                +{profile.tags.length - visibleTags.length}
+              </span>
+            )}
+          </span>
+        )}
       </div>
-      {(profile.tags.length > 0 || profile.notes) && (
-        <div className="mt-1 ml-4 flex min-w-0 items-center gap-1.5">
-          {profile.tags.map((t) => (
-            <span
-              key={t.tag}
-              className="shrink-0 max-w-24 truncate text-[10px] px-1.5 py-0.5 rounded-full bg-surface-4 text-gray-400"
-              style={t.color ? { backgroundColor: `${t.color}20`, color: t.color } : undefined}
-              title={t.tag}
-            >
-              {t.tag}
-            </span>
-          ))}
-          {profile.notes && (
-            <span className="min-w-0 truncate text-xs text-gray-500" title={profile.notes}>
-              {profile.notes}
-            </span>
-          )}
-        </div>
-      )}
+      <div className="mt-0.5 truncate pl-4 text-[11px] leading-4 text-gray-500">{meta}</div>
     </button>
   );
 }
 
-export function ProfileList({ profiles, selectedId, onSelect, onNew, onReorder }: ProfileListProps) {
+export function ProfileList({
+  profiles,
+  selectedId,
+  onSelect,
+  onNew,
+  onReorder,
+  singboxConfigs = [],
+  kernels = [],
+}: ProfileListProps) {
   const [search, setSearch] = useState("");
   const [filterMode, setFilterMode] = useState<FilterMode>("all");
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
@@ -286,6 +347,8 @@ export function ProfileList({ profiles, selectedId, onSelect, onNew, onReorder }
                 selected={selectedId === profile.id}
                 draggable={dragEnabled}
                 onSelect={onSelect}
+                singboxConfigs={singboxConfigs}
+                kernels={kernels}
               />
             ))}
           </SortableContext>

@@ -133,7 +133,7 @@ diagnostics.install_stderr_tee()
 # (except /api/auth/status, /api/auth/login and /api/health) require Bearer
 # token or cookie.
 AUTH_TOKEN: str | None = os.environ.get("AUTH_TOKEN") or None
-DEFAULT_SIDEBAR_WIDTH = "16rem"
+DEFAULT_SIDEBAR_WIDTH = "20rem"
 _SIDEBAR_WIDTH_RE = re.compile(r"^\d+(?:\.\d+)?(?:px|rem|em|vw)$")
 
 # App-wide CloakBrowser Pro license. One key per Manager instance — the

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { Profile } from "../lib/api";
+import type { KernelInfo, Profile, SingboxConfig } from "../lib/api";
 import { ProfileList } from "./ProfileList";
 
 function profile(overrides: Partial<Profile>): Profile {
@@ -42,7 +42,10 @@ function profile(overrides: Partial<Profile>): Profile {
   };
 }
 
-function renderList(profiles: Profile[]) {
+function renderList(
+  profiles: Profile[],
+  options: { singboxConfigs?: SingboxConfig[]; kernels?: KernelInfo[] } = {},
+) {
   render(
     <ProfileList
       profiles={profiles}
@@ -50,8 +53,57 @@ function renderList(profiles: Profile[]) {
       onSelect={vi.fn()}
       onNew={vi.fn()}
       onReorder={vi.fn()}
+      singboxConfigs={options.singboxConfigs ?? []}
+      kernels={options.kernels ?? []}
     />,
   );
+}
+
+function singboxConfig(overrides: Partial<SingboxConfig> = {}): SingboxConfig {
+  return {
+    id: "cfg-1",
+    name: "vls1",
+    url: "",
+    config: {},
+    local_port: 20000,
+    auto_start: true,
+    created_at: "",
+    updated_at: "",
+    status: "stopped",
+    pid: null,
+    port: null,
+    started_at: null,
+    config_path: "",
+    log_path: "",
+    exit_code: null,
+    last_error: null,
+    binary_available: true,
+    ...overrides,
+  };
+}
+
+function kernelInfo(overrides: Partial<KernelInfo> = {}): KernelInfo {
+  return {
+    version: "159.0.8154.58.4",
+    kind: "pro",
+    path: "",
+    binary_path: "",
+    installed: true,
+    patched: true,
+    patched_kind: "local",
+    pubkey_offset: 0,
+    patch_error: null,
+    restore_available: false,
+    has_table_key: true,
+    table_verified: true,
+    release_ready: true,
+    active: true,
+    selectable: true,
+    provisioned: true,
+    in_use: false,
+    profiles: [],
+    ...overrides,
+  };
 }
 
 function pressed(name: RegExp): string | null {
@@ -174,13 +226,14 @@ describe("ProfileList", () => {
     expect(filterGroup.className).not.toContain("overflow-x-auto");
   });
 
-  it("filters profiles by notes and renders notes in each list item", () => {
+  it("filters profiles by notes and keeps notes in the row tooltip", () => {
     renderList([
       profile({ id: "noted", name: "Noted Account", notes: "billing appeal sent" }),
       profile({ id: "unrelated", name: "Unrelated Account", notes: "clean" }),
     ]);
 
-    expect(screen.queryByText("billing appeal sent")).not.toBeNull();
+    const notedItem = screen.getByText("Noted Account").closest("button");
+    expect(notedItem?.getAttribute("title")).toContain("Notes: billing appeal sent");
 
     fireEvent.change(screen.getByPlaceholderText("Search profiles..."), {
       target: { value: "appeal" },
@@ -190,26 +243,62 @@ describe("ProfileList", () => {
     expect(screen.queryByText("Unrelated Account")).toBeNull();
   });
 
-  it("renders tags and notes on one compact metadata line", () => {
-    renderList([
-      profile({
-        id: "compact",
-        name: "Compact Account",
-        proxy: "http://127.0.0.1:7890",
-        notes: "team note",
-        tags: [{ tag: "team", color: null }],
-      }),
-    ]);
+  it("renders two-line rows with basic configuration metadata", () => {
+    renderList(
+      [
+        profile({
+          id: "compact",
+          name: "Compact Account",
+          timezone: "Asia/Shanghai",
+          locale: "zh-CN",
+          proxy: "http://user:secret@127.0.0.1:7890/path",
+          notes: "team note",
+          tags: [{ tag: "team", color: null }],
+        }),
+      ],
+      { kernels: [kernelInfo()] },
+    );
 
     const item = screen.getByText("Compact Account").closest("button");
     expect(item).not.toBeNull();
+    expect(item?.children).toHaveLength(2);
+    expect(item?.textContent).toContain(
+      "Asia/Shanghai · zh-CN · 159.0.8154.58.4 · 127.0.0.1:7890",
+    );
+    expect(item?.textContent).not.toContain("secret");
+    expect(item?.getAttribute("title")).toContain("Notes: team note");
+    expect(item?.getAttribute("title")).toContain("Tags: team");
 
     const itemQueries = within(item as HTMLElement);
-    expect(itemQueries.queryByText("Proxy")).toBeNull();
+    expect(itemQueries.getByTitle("team")).toBeTruthy();
+    expect(itemQueries.queryByText("team")).toBeNull();
+  });
 
-    const tag = itemQueries.getByText("team");
-    const notes = itemQueries.getByText("team note");
-    expect(tag.parentElement).toBe(notes.parentElement);
+  it("shows auto fallbacks and sing-box config names", () => {
+    renderList(
+      [
+        profile({ id: "auto", name: "Auto Account" }),
+        profile({
+          id: "pinned",
+          name: "Pinned Account",
+          browser_version: "158.0.8127.36.1",
+          singbox_config_id: "cfg-1",
+        }),
+      ],
+      {
+        singboxConfigs: [singboxConfig({ name: "vls-main" })],
+        kernels: [kernelInfo()],
+      },
+    );
+
+    const autoItem = screen.getByText("Auto Account").closest("button");
+    expect(autoItem?.textContent).toContain(
+      "TZ auto · Locale auto · 159.0.8154.58.4 · Direct",
+    );
+
+    const pinnedItem = screen.getByText("Pinned Account").closest("button");
+    expect(pinnedItem?.textContent).toContain("158.0.8127.36.1 · vls-main");
+    expect(pinnedItem?.getAttribute("title")).toContain("158.0.8127.36.1 (pinned)");
   });
 
   it("disables drag ordering while a tag filter is active", () => {

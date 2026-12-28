@@ -15,6 +15,8 @@ vi.mock("./lib/api", async (importOriginal) => {
       getStatus: vi.fn(),
       checkUpdate: vi.fn(),
       logout: vi.fn(),
+      listSingboxConfigs: vi.fn(),
+      listKernels: vi.fn(),
     },
     setOnUnauthorized: vi.fn(),
   };
@@ -38,6 +40,8 @@ const mockApi = api as typeof api & {
   getStatus: ReturnType<typeof vi.fn>;
   checkUpdate: ReturnType<typeof vi.fn>;
   logout: ReturnType<typeof vi.fn>;
+  listSingboxConfigs: ReturnType<typeof vi.fn>;
+  listKernels: ReturnType<typeof vi.fn>;
 };
 const mockUseProfiles = useProfiles as ReturnType<typeof vi.fn>;
 
@@ -47,6 +51,8 @@ beforeEach(() => {
   mockApi.getStatus.mockRejectedValue(new Error("not available in unit test"));
   mockApi.checkUpdate.mockRejectedValue(new Error("not available in unit test"));
   mockApi.logout.mockResolvedValue({ ok: true });
+  mockApi.listSingboxConfigs.mockResolvedValue([]);
+  mockApi.listKernels.mockResolvedValue({ kernels: [] });
   mockUseProfiles.mockReturnValue({
     profiles: [],
     loading: false,
@@ -74,11 +80,20 @@ describe("App", () => {
     await waitFor(() => expect(sidebar.getAttribute("style")).toContain("width: 320px"));
   });
 
+  it("uses the widened default sidebar width when runtime config is unavailable", async () => {
+    window.localStorage.clear();
+    mockApi.getConfig.mockRejectedValue(new Error("unavailable"));
+    render(<App />);
+
+    const sidebar = await screen.findByLabelText("Profile sidebar");
+    expect(sidebar.getAttribute("style")).toContain("width: 320px");
+  });
+
   it("keeps the profile sidebar visible on Proxies and Kernels pages", async () => {
     window.localStorage.clear();
-    vi.spyOn(api, "listSingboxConfigs").mockRejectedValue(new Error("skip"));
+    mockApi.listSingboxConfigs.mockRejectedValue(new Error("skip"));
     vi.spyOn(api, "getSingboxStatus").mockRejectedValue(new Error("skip"));
-    vi.spyOn(api, "listKernels").mockRejectedValue(new Error("skip"));
+    mockApi.listKernels.mockRejectedValue(new Error("skip"));
     vi.spyOn(api, "getLicenseStatus").mockRejectedValue(new Error("skip"));
     render(<App />);
 
@@ -143,8 +158,8 @@ describe("App", () => {
       reset: vi.fn(),
       duplicate: vi.fn(),
     });
-    vi.spyOn(api, "listSingboxConfigs").mockRejectedValue(new Error("skip"));
-    vi.spyOn(api, "listKernels").mockRejectedValue(new Error("skip"));
+    mockApi.listSingboxConfigs.mockRejectedValue(new Error("skip"));
+    mockApi.listKernels.mockRejectedValue(new Error("skip"));
     render(<App />);
 
     fireEvent.click(await screen.findByText("Running Profile"));

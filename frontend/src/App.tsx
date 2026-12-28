@@ -41,7 +41,7 @@ type ProfileTab = "config" | "browser";
 type Page = "profiles" | "proxies" | "kernels";
 
 const SIDEBAR_WIDTH_STORAGE_KEY = "cloakbrowser.sidebarWidth";
-const DEFAULT_SIDEBAR_WIDTH_PX = 256;
+const DEFAULT_SIDEBAR_WIDTH_PX = 320;
 const MIN_SIDEBAR_WIDTH_PX = 200;
 const MAX_SIDEBAR_WIDTH_PX = 560;
 
@@ -258,6 +258,10 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
   }, []);
 
   useEffect(() => {
+    void refreshProfileOptions();
+  }, [refreshProfileOptions]);
+
+  useEffect(() => {
     if (page === "profiles" && (view === "create" || view === "edit")) {
       void refreshProfileOptions();
     }
@@ -459,6 +463,8 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
               onSelect={handleSelect}
               onNew={handleNew}
               onReorder={reorder}
+              singboxConfigs={singboxConfigs}
+              kernels={kernels}
             />
           </div>
           <div

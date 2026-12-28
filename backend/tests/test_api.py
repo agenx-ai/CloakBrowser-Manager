@@ -288,7 +288,7 @@ def test_runtime_config_default_sidebar_width(
     resp = app_client.get("/api/config")
 
     assert resp.status_code == 200
-    assert resp.json() == {"sidebar_width": "16rem"}
+    assert resp.json() == {"sidebar_width": "20rem"}
 
 
 def test_runtime_config_sidebar_width_from_env(
@@ -312,7 +312,7 @@ def test_runtime_config_invalid_sidebar_width_falls_back(
     resp = app_client.get("/api/config")
 
     assert resp.status_code == 200
-    assert resp.json() == {"sidebar_width": "16rem"}
+    assert resp.json() == {"sidebar_width": "20rem"}
 
 
 # ── System Status ────────────────────────────────────────────────────────────
