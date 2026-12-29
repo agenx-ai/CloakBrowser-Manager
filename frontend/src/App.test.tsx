@@ -184,6 +184,11 @@ describe("App", () => {
 
     fireEvent.click(await screen.findByText("Running Profile"));
 
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+      "Browser",
+      "Configuration",
+    ]);
+    expect(screen.getAllByRole("tablist")).toHaveLength(1);
     const browserTab = screen.getByRole("tab", { name: "Browser" });
     const configTab = screen.getByRole("tab", { name: "Configuration" });
     expect(browserTab.getAttribute("aria-selected")).toBe("true");
@@ -241,7 +246,64 @@ describe("App", () => {
     await waitFor(() => {
       expect(screen.getByText("US · 203.0.113.5")).toBeTruthy();
     });
-    expect(mockApi.getProfileEgress).toHaveBeenCalledWith("egress-1", false);
+    expect(mockApi.getProfileEgress).toHaveBeenCalledWith(
+      "egress-1",
+      false,
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("keeps a single egress badge when switching pages", async () => {
+    window.localStorage.clear();
+    mockUseProfiles.mockReturnValue({
+      profiles: [
+        profileFixture({
+          id: "egress-1",
+          name: "Egress Profile",
+          status: "running",
+        }),
+      ],
+      loading: false,
+      error: null,
+      refresh: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      reorder: vi.fn(),
+      launch: vi.fn(),
+      stop: vi.fn(),
+      reset: vi.fn(),
+      duplicate: vi.fn(),
+    });
+    mockApi.getProfileEgress.mockResolvedValue({
+      ok: true,
+      ip: "203.0.113.5",
+      country: "US",
+      city: "Ashburn",
+      timezone: "America/New_York",
+      latency_ms: 30,
+      error: null,
+      checked_at: "2026-12-28T12:00:00Z",
+      cached: false,
+    });
+    render(<App />);
+
+    fireEvent.click(await screen.findByText("Egress Profile"));
+    await waitFor(() => {
+      expect(screen.getByText("US · 203.0.113.5")).toBeTruthy();
+    });
+    const callsAfterSelect = mockApi.getProfileEgress.mock.calls.length;
+
+    for (let i = 0; i < 2; i += 1) {
+      fireEvent.click(screen.getByRole("button", { name: "Proxies" }));
+      fireEvent.click(screen.getByRole("button", { name: "Profiles" }));
+    }
+
+    expect(screen.getAllByText("US · 203.0.113.5")).toHaveLength(1);
+    expect(
+      screen.getAllByRole("button", { name: /Refresh kernel exit IP/ }),
+    ).toHaveLength(1);
+    expect(mockApi.getProfileEgress).toHaveBeenCalledTimes(callsAfterSelect);
   });
 
   it("resizes the sidebar by dragging its separator", async () => {

@@ -397,6 +397,34 @@ def test_profile_egress_failure_is_not_cached(
         main._egress_cache.clear()
 
 
+def test_profile_egress_route_times_out(
+    app_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    created = app_client.post("/api/profiles", json={"name": "Slow"})
+    pid = created.json()["id"]
+    main._egress_cache.clear()
+    running = MagicMock(spec=RunningProfile)
+    running.cdp_port = 9222
+    main.browser_mgr.running[pid] = running
+
+    async def slow_probe(_running):
+        await asyncio.sleep(1)
+        return {"ok": True, "ip": "203.0.113.7"}
+
+    monkeypatch.setattr(main.browser_mgr, "probe_kernel_egress", slow_probe)
+    monkeypatch.setattr(main, "_EGRESS_TIMEOUT_SECONDS", 0.05)
+    try:
+        resp = app_client.get(f"/api/profiles/{pid}/egress")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["ok"] is False
+        assert body["error"] == "Kernel egress probe timed out"
+        assert body["cached"] is False
+    finally:
+        main.browser_mgr.running.pop(pid, None)
+        main._egress_cache.clear()
+
+
 # ── Runtime UI Config ────────────────────────────────────────────────────────
 
 

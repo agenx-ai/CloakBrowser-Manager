@@ -396,15 +396,32 @@ class BrowserManager:
             return local_proxy_url(port)
         return profile.get("proxy") or None
 
-    async def probe_kernel_egress(self, running: RunningProfile) -> dict[str, Any]:
+    async def probe_kernel_egress(
+        self, running: RunningProfile, *, timeout: float = 30.0
+    ) -> dict[str, Any]:
         """Probe the running kernel's real exit IP via an existing CDP page target."""
         from .kernel_egress import probe_kernel_egress
 
-        result = await probe_kernel_egress(running.cdp_port)
-        if result.get("ok") and result.get("ip"):
-            country, city, timezone = await asyncio.to_thread(
-                _geo_for_ip, result["ip"]
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        try:
+            result = await asyncio.wait_for(
+                probe_kernel_egress(running.cdp_port), timeout=timeout
             )
+        except asyncio.TimeoutError:
+            return {"ok": False, "error": "Kernel egress probe timed out"}
+        if result.get("ok") and result.get("ip"):
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                result.update(country=None, city=None, timezone=None)
+                return result
+            try:
+                country, city, timezone = await asyncio.wait_for(
+                    asyncio.to_thread(_geo_for_ip, result["ip"]),
+                    timeout=remaining,
+                )
+            except asyncio.TimeoutError:
+                country = city = timezone = None
             result.update(country=country, city=city, timezone=timezone)
         return result
 

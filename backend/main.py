@@ -719,6 +719,7 @@ async def test_proxy_endpoint(req: ProxyTestRequest):
 
 
 _EGRESS_CACHE_TTL_SECONDS = 60.0
+_EGRESS_TIMEOUT_SECONDS = 30.0
 _egress_cache: dict[str, tuple[object, float, dict]] = {}
 
 
@@ -749,7 +750,12 @@ async def get_profile_egress(profile_id: str, refresh: bool = False):
         return {**cached[2], "cached": True}
 
     try:
-        result = await browser_mgr.probe_kernel_egress(running)
+        result = await asyncio.wait_for(
+            browser_mgr.probe_kernel_egress(running),
+            timeout=_EGRESS_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        result = {"ok": False, "error": "Kernel egress probe timed out"}
     except Exception as exc:
         logger.warning("Kernel egress probe failed for %s: %s", profile_id, exc)
         result = {"ok": False, "error": "Kernel egress probe failed"}

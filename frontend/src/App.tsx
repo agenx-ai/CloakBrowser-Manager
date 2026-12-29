@@ -521,11 +521,55 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
                 <span className="text-sm font-medium">{selected.name}</span>
               </div>
             )}
+            {page === "profiles" && view === "edit" && selected && (
+              <div
+                role="tablist"
+                aria-label="Profile view"
+                className="flex items-center gap-0.5 rounded-md bg-surface-2 p-0.5"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={profileTab === "browser"}
+                  disabled={selected.status !== "running"}
+                  title={
+                    selected.status === "running"
+                      ? undefined
+                      : "Start the profile to open the browser"
+                  }
+                  onClick={() => setProfileTab("browser")}
+                  className={`rounded px-2 py-0.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                    profileTab === "browser"
+                      ? "bg-surface-4 text-gray-100"
+                      : "text-gray-500 hover:text-gray-300"
+                  }`}
+                >
+                  Browser
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={profileTab === "config"}
+                  onClick={() => setProfileTab("config")}
+                  className={`rounded px-2 py-0.5 text-xs font-medium transition-colors ${
+                    profileTab === "config"
+                      ? "bg-surface-4 text-gray-100"
+                      : "text-gray-500 hover:text-gray-300"
+                  }`}
+                >
+                  Configuration
+                </button>
+              </div>
+            )}
           </div>
           <div className="flex items-center gap-3">
             <SystemStatusBadge status={systemStatus} />
-            {page === "profiles" && selected && (
-              <ProfileEgressBadge key={selected.id} profile={selected} />
+            {selected && (
+              <ProfileEgressBadge
+                key={selected.id}
+                profile={selected}
+                hidden={page !== "profiles"}
+              />
             )}
             <button
               onClick={() => setSettingsOpen(true)}
@@ -633,44 +677,6 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
 
               {view === "edit" && selected && (
                 <div className="flex h-full min-h-0 flex-col">
-                  <div
-                    role="tablist"
-                    aria-label="Profile view"
-                    className="flex items-center gap-1 border-b border-border bg-surface-1 px-4 pt-2"
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={profileTab === "config"}
-                      onClick={() => setProfileTab("config")}
-                      className={`rounded-t border-b-2 px-3 py-1.5 text-xs font-medium transition-colors ${
-                        profileTab === "config"
-                          ? "border-accent text-gray-100"
-                          : "border-transparent text-gray-500 hover:text-gray-300"
-                      }`}
-                    >
-                      Configuration
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={profileTab === "browser"}
-                      disabled={selected.status !== "running"}
-                      title={
-                        selected.status === "running"
-                          ? undefined
-                          : "Start the profile to open the browser"
-                      }
-                      onClick={() => setProfileTab("browser")}
-                      className={`rounded-t border-b-2 px-3 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-                        profileTab === "browser"
-                          ? "border-accent text-gray-100"
-                          : "border-transparent text-gray-500 hover:text-gray-300"
-                      }`}
-                    >
-                      Browser
-                    </button>
-                  </div>
                   <div
                     className={`min-h-0 flex-1 ${
                       profileTab === "browser" ? "overflow-hidden" : "overflow-y-auto overscroll-contain"

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, type Profile, type ProfileEgressResult } from "../lib/api";
 import { ProfileEgressBadge } from "./ProfileEgressBadge";
@@ -62,6 +62,7 @@ function egress(overrides: Partial<ProfileEgressResult> = {}): ProfileEgressResu
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -81,12 +82,16 @@ describe("ProfileEgressBadge", () => {
       expect(screen.getByText("US · 150.230.107.230")).toBeTruthy();
     });
     expect(screen.getByTitle(/Los Angeles/)).toBeTruthy();
-    expect(spy).toHaveBeenCalledWith("profile-1", false);
+    expect(spy).toHaveBeenCalledWith("profile-1", false, expect.any(AbortSignal));
 
-    fireEvent.click(screen.getByRole("button", { name: "Refresh kernel IP" }));
+    fireEvent.click(screen.getByRole("button", { name: /Refresh kernel exit IP/ }));
 
     await waitFor(() => {
-      expect(spy).toHaveBeenLastCalledWith("profile-1", true);
+      expect(spy).toHaveBeenLastCalledWith(
+        "profile-1",
+        true,
+        expect.any(AbortSignal),
+      );
     });
     await waitFor(() => {
       expect(screen.getByText("JP · 203.0.113.9")).toBeTruthy();
@@ -106,17 +111,15 @@ describe("ProfileEgressBadge", () => {
     expect(screen.getByTitle("proxy unreachable")).toBeTruthy();
   });
 
-  it("does not probe and shows not running when the profile is stopped", () => {
+  it("does not probe and shows a compact placeholder when the profile is stopped", () => {
     const spy = vi.spyOn(api, "getProfileEgress");
 
     render(<ProfileEgressBadge profile={profile({ status: "stopped" })} />);
 
-    expect(screen.getByText("Not running")).toBeTruthy();
+    expect(screen.getByText("—")).toBeTruthy();
+    expect(screen.queryByText(/Kernel IP/)).toBeNull();
     expect(spy).not.toHaveBeenCalled();
-    const refresh = screen.getByRole("button", {
-      name: "Refresh kernel IP",
-    }) as HTMLButtonElement;
-    expect(refresh.disabled).toBe(true);
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("clears the shown IP when the profile stops", async () => {
@@ -129,7 +132,7 @@ describe("ProfileEgressBadge", () => {
 
     rerender(<ProfileEgressBadge profile={profile({ status: "stopped" })} />);
 
-    expect(screen.getByText("Not running")).toBeTruthy();
+    expect(screen.getByText("—")).toBeTruthy();
     expect(screen.queryByText("US · 150.230.107.230")).toBeNull();
   });
 
@@ -140,7 +143,7 @@ describe("ProfileEgressBadge", () => {
 
     const { rerender } = render(<ProfileEgressBadge profile={profile()} />);
     await waitFor(() => {
-      expect(spy).toHaveBeenCalledWith("profile-1", false);
+      expect(spy).toHaveBeenCalledWith("profile-1", false, expect.any(AbortSignal));
     });
 
     spy.mockResolvedValueOnce(
@@ -151,10 +154,36 @@ describe("ProfileEgressBadge", () => {
     );
 
     await waitFor(() => {
-      expect(spy).toHaveBeenLastCalledWith("profile-2", false);
+      expect(spy).toHaveBeenLastCalledWith(
+        "profile-2",
+        false,
+        expect.any(AbortSignal),
+      );
     });
     await waitFor(() => {
       expect(screen.getByText("SG · 198.51.100.20")).toBeTruthy();
     });
+  });
+
+  it("times out after 30 seconds instead of checking forever", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(api, "getProfileEgress").mockImplementation(
+      (_id, _refresh, signal) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          );
+        }),
+    );
+
+    render(<ProfileEgressBadge profile={profile()} />);
+    expect(screen.getByText("Checking...")).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+
+    expect(screen.getByText("Timed out")).toBeTruthy();
+    expect(screen.getByTitle("Kernel egress probe timed out")).toBeTruthy();
   });
 });

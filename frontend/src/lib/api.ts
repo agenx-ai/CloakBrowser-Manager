@@ -414,9 +414,10 @@ export const api = {
       body: JSON.stringify({ proxy }),
     }),
 
-  getProfileEgress: (id: string, refresh = false) =>
+  getProfileEgress: (id: string, refresh = false, signal?: AbortSignal) =>
     request<ProfileEgressResult>(
       `/api/profiles/${id}/egress${refresh ? "?refresh=true" : ""}`,
+      { signal },
     ),
 
   updateProfile: (id: string, data: Partial<ProfileCreateData>) =>

@@ -731,3 +731,52 @@ async def test_probe_kernel_egress_enriches_geo(monkeypatch):
         "timezone": "America/Los_Angeles",
     }
     probe.assert_awaited_once_with(9222)
+
+
+@pytest.mark.asyncio
+async def test_probe_kernel_egress_times_out_overall(monkeypatch):
+    import backend.browser_manager as bm
+
+    mgr = bm.BrowserManager(license_key="cb_test")
+    running = RunningProfile(profile_id="p1", context=MagicMock(), cdp_port=9222)
+
+    async def slow_probe(_port):
+        await asyncio.sleep(1)
+        return {"ok": True, "ip": "203.0.113.7"}
+
+    monkeypatch.setattr("backend.kernel_egress.probe_kernel_egress", slow_probe)
+
+    result = await mgr.probe_kernel_egress(running, timeout=0.05)
+
+    assert result == {"ok": False, "error": "Kernel egress probe timed out"}
+
+
+@pytest.mark.asyncio
+async def test_probe_kernel_egress_geo_timeout_keeps_ip(monkeypatch):
+    import time
+
+    import backend.browser_manager as bm
+
+    mgr = bm.BrowserManager(license_key="cb_test")
+    running = RunningProfile(profile_id="p1", context=MagicMock(), cdp_port=9222)
+    probe = AsyncMock(
+        return_value={"ok": True, "ip": "203.0.113.7", "latency_ms": 12}
+    )
+    monkeypatch.setattr("backend.kernel_egress.probe_kernel_egress", probe)
+
+    def slow_geo(_ip):
+        time.sleep(0.2)
+        return ("US", "Los Angeles", "America/Los_Angeles")
+
+    monkeypatch.setattr(bm, "_geo_for_ip", slow_geo)
+
+    result = await mgr.probe_kernel_egress(running, timeout=0.05)
+
+    assert result == {
+        "ok": True,
+        "ip": "203.0.113.7",
+        "latency_ms": 12,
+        "country": None,
+        "city": None,
+        "timezone": None,
+    }
