@@ -531,12 +531,6 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
                 </button>
               ))}
             </nav>
-            {page === "profiles" && selected && (
-              <div className="flex items-center gap-2 border-l border-border pl-3">
-                <StatusIndicator status={selected.status} size="md" />
-                <span className="text-sm font-medium">{selected.name}</span>
-              </div>
-            )}
             {page === "profiles" && view === "edit" && selected && (
               <div
                 role="tablist"
@@ -577,6 +571,12 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
                 >
                   Configuration
                 </button>
+              </div>
+            )}
+            {page === "profiles" && selected && (
+              <div className="flex items-center gap-2 border-l border-border pl-3">
+                <StatusIndicator status={selected.status} size="md" />
+                <span className="text-sm font-medium">{selected.name}</span>
               </div>
             )}
           </div>

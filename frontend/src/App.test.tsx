@@ -190,6 +190,12 @@ describe("App", () => {
     ]);
     expect(screen.getAllByRole("tablist")).toHaveLength(1);
     const browserTab = screen.getByRole("tab", { name: "Browser" });
+    const tablist = screen.getByRole("tablist");
+    expect(
+      screen.getAllByText("Running Profile").some(
+        (node) => Boolean(tablist.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ),
+    ).toBe(true);
     const configTab = screen.getByRole("tab", { name: "Configuration" });
     expect(browserTab.getAttribute("aria-selected")).toBe("true");
     expect(screen.getByText("VNC viewer")).toBeTruthy();
