@@ -33,7 +33,7 @@ class ProfileCreate(BaseModel):
     capture_preview: bool = True
     restore_session: bool = True
     transparent_proxy: bool = False
-    portable_cookies: bool = False
+    portable_cookies: bool = True
     notes: str | None = None
     tags: list[TagCreate] | None = None
     # Exact installed/provisioned Pro kernel version, or None for the active one.
@@ -147,7 +147,7 @@ class ProfileResponse(BaseModel):
     capture_preview: bool = True
     restore_session: bool = True
     transparent_proxy: bool = False
-    portable_cookies: bool = False
+    portable_cookies: bool = True
     notes: str | None = None
     browser_version: str | None = None
     singbox_config_id: str | None = None
@@ -174,6 +174,29 @@ class LaunchResponse(BaseModel):
     vnc_ws_port: int | None = None
     display: str | None = None
     cdp_url: str | None = None
+
+
+class PortableCookieStatusResponse(BaseModel):
+    profile_id: str
+    exists: bool = False
+    total: int = 0
+    portable: int = 0
+    legacy: int = 0
+    plaintext: int = 0
+    unsupported: int = 0
+
+
+class PortableCookieMigrateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dry_run: bool = False
+
+
+class PortableCookieMigrateResponse(PortableCookieStatusResponse):
+    dry_run: bool = False
+    converted: int = 0
+    backup_path: str | None = None
+    portable_cookies: bool = True
 
 
 class StatusResponse(BaseModel):

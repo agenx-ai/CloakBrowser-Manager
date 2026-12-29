@@ -21,6 +21,7 @@ import shutil
 import time
 import webbrowser
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from http.cookies import SimpleCookie
@@ -44,6 +45,7 @@ load_env_file()
 
 from . import artifacts
 from . import database as db
+from . import portable_cookies
 from .license.errors import KernelBusyError, LicenseError, ProvisionBusyError
 from .license.service import LicenseService
 from .singbox import singbox_manager
@@ -66,6 +68,9 @@ from .models import (
     LaunchResponse,
     LicenseStatusResponse,
     LoginRequest,
+    PortableCookieMigrateRequest,
+    PortableCookieMigrateResponse,
+    PortableCookieStatusResponse,
     ProfileCreate,
     ProfileDuplicateRequest,
     ProfileEgressResponse,
@@ -888,6 +893,88 @@ async def update_profile(profile_id: str, req: ProfileUpdate):
         # The chooser sidebar labels each entry with the profile name.
         artifacts.refresh_picker_bookmarks()
     return _profile_response(profile)
+
+
+@app.get(
+    "/api/profiles/{profile_id}/cookies/portable/status",
+    response_model=PortableCookieStatusResponse,
+)
+async def get_portable_cookie_status(profile_id: str):
+    profile = db.get_profile(profile_id)
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found")
+    try:
+        status = await asyncio.to_thread(
+            portable_cookies.status_for_profile, profile["user_data_dir"]
+        )
+    except portable_cookies.PortableCookieError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return PortableCookieStatusResponse(profile_id=profile_id, **asdict(status))
+
+
+@app.post(
+    "/api/profiles/{profile_id}/cookies/portable/migrate",
+    response_model=PortableCookieMigrateResponse,
+)
+async def migrate_portable_cookies(
+    profile_id: str, req: PortableCookieMigrateRequest | None = None
+):
+    profile = db.get_profile(profile_id)
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found")
+    dry_run = bool(req and req.dry_run)
+    try:
+        async with browser_mgr.hold_stopped(profile_id):
+            result = await asyncio.to_thread(
+                portable_cookies.migrate_profile_cookies,
+                profile_id,
+                profile["user_data_dir"],
+                db.DATA_DIR,
+                dry_run=dry_run,
+            )
+            if not dry_run:
+                try:
+                    updated = db.update_profile(profile_id, portable_cookies=True)
+                    if updated is None:
+                        raise RuntimeError("profile no longer exists")
+                except Exception as exc:
+                    detail = "Failed to enable portable cookies"
+                    if result.backup_path:
+                        try:
+                            await asyncio.to_thread(
+                                portable_cookies.restore_cookie_backup,
+                                result.backup_path,
+                                profile["user_data_dir"],
+                            )
+                            detail += "; cookie conversion rolled back"
+                        except portable_cookies.PortableCookieError as restore_exc:
+                            logger.error(
+                                "Failed to roll back cookies for profile %s: %s",
+                                profile_id,
+                                restore_exc,
+                            )
+                            detail += (
+                                "; cookie rollback failed, backup at "
+                                f"{result.backup_path}"
+                            )
+                    logger.error(
+                        "Failed to enable portable cookies for profile %s: %s",
+                        profile_id,
+                        exc,
+                    )
+                    raise HTTPException(status_code=500, detail=detail) from exc
+    except ProfileBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except portable_cookies.PortableCookieError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return PortableCookieMigrateResponse(
+        profile_id=profile_id,
+        **asdict(result.status),
+        dry_run=result.dry_run,
+        converted=result.converted,
+        backup_path=result.backup_path,
+        portable_cookies=True if not dry_run else bool(profile.get("portable_cookies")),
+    )
 
 
 @app.delete("/api/profiles/{profile_id}")

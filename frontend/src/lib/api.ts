@@ -96,6 +96,23 @@ export interface ProfileCreateData {
   singbox_config_id?: string | null;
 }
 
+export interface PortableCookieStatus {
+  profile_id: string;
+  exists: boolean;
+  total: number;
+  portable: number;
+  legacy: number;
+  plaintext: number;
+  unsupported: number;
+}
+
+export interface PortableCookieMigration extends PortableCookieStatus {
+  dry_run: boolean;
+  converted: number;
+  backup_path: string | null;
+  portable_cookies: boolean;
+}
+
 export interface LaunchResult {
   profile_id: string;
   status: string;
@@ -424,6 +441,15 @@ export const api = {
     request<Profile>(`/api/profiles/${id}`, {
       method: "PUT",
       body: JSON.stringify(data),
+    }),
+
+  getPortableCookieStatus: (id: string) =>
+    request<PortableCookieStatus>(`/api/profiles/${id}/cookies/portable/status`),
+
+  migratePortableCookies: (id: string, dryRun = false) =>
+    request<PortableCookieMigration>(`/api/profiles/${id}/cookies/portable/migrate`, {
+      method: "POST",
+      body: JSON.stringify({ dry_run: dryRun }),
     }),
 
   deleteProfile: (id: string) =>

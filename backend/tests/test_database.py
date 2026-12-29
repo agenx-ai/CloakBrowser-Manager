@@ -157,7 +157,7 @@ def test_create_profile_defaults(tmp_db: Path):
     assert p["extension_paths"] == []
     assert p["allow_3p_cookies"] == 1
     assert p["transparent_proxy"] == 0
-    assert p["portable_cookies"] == 0
+    assert p["portable_cookies"] == 1
     assert p["human_preset"] == "default"
     assert p["launch_args"] == []
 

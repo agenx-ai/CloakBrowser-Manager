@@ -4,6 +4,7 @@ import { api, ApiError } from "../lib/api";
 import type {
   HostOS,
   KernelInfo,
+  PortableCookieStatus,
   Profile,
   ProfileCreateData,
   ProxyTestResult,
@@ -75,7 +76,7 @@ export function ProfileForm({
     capture_preview: true,
     restore_session: true,
     transparent_proxy: false,
-    portable_cookies: false,
+    portable_cookies: true,
     extension_paths: [],
     launch_args: [],
     tags: [],
@@ -97,6 +98,15 @@ export function ProfileForm({
   const duplicateTriggerRef = useRef<HTMLButtonElement>(null);
   const [testingProxy, setTestingProxy] = useState(false);
   const [proxyTest, setProxyTest] = useState<ProxyTestResult | null>(null);
+  const [cookieStatus, setCookieStatus] = useState<PortableCookieStatus | null>(null);
+  const [cookieStatusLoading, setCookieStatusLoading] = useState(false);
+  const [migratingCookies, setMigratingCookies] = useState(false);
+  const cookieStatusSeq = useRef(0);
+  const [portablePrompt, setPortablePrompt] = useState(false);
+  const [cookieNotice, setCookieNotice] = useState<{
+    kind: "success" | "error" | "warning";
+    message: string;
+  } | null>(null);
   const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const resetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -150,8 +160,100 @@ export function ProfileForm({
     }
   }, [hostOs]);
 
+  useEffect(() => {
+    const seq = ++cookieStatusSeq.current;
+    setCookieStatus(null);
+    setPortablePrompt(false);
+    setCookieNotice(null);
+    if (!profile) {
+      setCookieStatusLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setCookieStatusLoading(true);
+    api.getPortableCookieStatus(profile.id)
+      .then((status) => {
+        if (!cancelled && seq === cookieStatusSeq.current) setCookieStatus(status);
+      })
+      .catch(() => {
+        // Advisory only: enabling/saving does not depend on the status check.
+      })
+      .finally(() => {
+        if (!cancelled && seq === cookieStatusSeq.current) setCookieStatusLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      cookieStatusSeq.current += 1;
+    };
+  }, [profile?.id, profile?.status]);
+
   const set = <K extends keyof ProfileCreateData>(key: K, value: ProfileCreateData[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const handlePortableChange = async (checked: boolean) => {
+    if (!checked) {
+      setPortablePrompt(false);
+      setCookieNotice(null);
+      set("portable_cookies", false);
+      return;
+    }
+    if (!profile) {
+      set("portable_cookies", true);
+      return;
+    }
+    setCookieNotice(null);
+    const seq = ++cookieStatusSeq.current;
+    let status: PortableCookieStatus | null = null;
+    try {
+      status = await api.getPortableCookieStatus(profile.id);
+      if (seq !== cookieStatusSeq.current) return;
+      setCookieStatus(status);
+    } catch {
+      if (seq !== cookieStatusSeq.current) return;
+      // If the check fails, allow enabling; the save still works.
+    }
+    if (status && status.legacy > 0) {
+      setPortablePrompt(true);
+      return;
+    }
+    setPortablePrompt(false);
+    set("portable_cookies", true);
+  };
+
+  const enableWithoutConverting = () => {
+    setPortablePrompt(false);
+    set("portable_cookies", true);
+    setCookieNotice({
+      kind: "warning",
+      message: `${cookieStatus?.legacy ?? 0} old-format cookie(s) were left unchanged. They stay readable while this profile stays on this machine.`,
+    });
+  };
+
+  const runCookieMigration = async () => {
+    if (!profile || migratingCookies) return;
+    cookieStatusSeq.current += 1;
+    setMigratingCookies(true);
+    setCookieNotice(null);
+    try {
+      const result = await api.migratePortableCookies(profile.id);
+      setCookieStatus(result);
+      setPortablePrompt(false);
+      set("portable_cookies", true);
+      const backup = result.backup_path ? ` Backup: ${result.backup_path}` : "";
+      setCookieNotice({
+        kind: "success",
+        message:
+          result.converted > 0
+            ? `Converted ${result.converted} cookie(s) to the portable format.${backup}`
+            : "No old-format cookies needed conversion.",
+      });
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Cookie conversion failed";
+      setCookieNotice({ kind: "error", message });
+    } finally {
+      setMigratingCookies(false);
+    }
   };
 
   const handleTestProxy = async () => {
@@ -805,17 +907,89 @@ export function ProfileForm({
           <label className="flex items-start gap-2 text-sm text-gray-300 cursor-pointer mt-3">
             <input
               type="checkbox"
-              checked={form.portable_cookies ?? false}
-              onChange={(e) => set("portable_cookies", e.target.checked)}
+              checked={form.portable_cookies ?? true}
+              onChange={(e) => void handlePortableChange(e.target.checked)}
+              disabled={migratingCookies}
               className="rounded border-border bg-surface-2 mt-0.5"
             />
             <span>
               Portable cookies
               <span className="block text-xs text-gray-500">
-                Lets this profile move to another machine with its logins. Only cookies saved while this is on are portable, so turn it on before logging in.
+                Encrypt cookies with a machine-independent key so the profile keeps its logins when copied to another machine. Existing old-format cookies can be converted when enabling this.
               </span>
             </span>
           </label>
+          {cookieStatusLoading && (
+            <p className="mt-2 text-xs text-gray-500">Checking existing cookies...</p>
+          )}
+          {cookieNotice && (
+            <div
+              role={cookieNotice.kind === "error" ? "alert" : "status"}
+              className={`mt-2 rounded-md border px-3 py-2 text-xs break-all ${
+                cookieNotice.kind === "error"
+                  ? "border-red-500/30 bg-red-500/10 text-red-300"
+                  : cookieNotice.kind === "warning"
+                    ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
+                    : "border-green-500/30 bg-green-500/10 text-green-300"
+              }`}
+            >
+              {cookieNotice.message}
+            </div>
+          )}
+          {portablePrompt && cookieStatus && cookieStatus.legacy > 0 && (
+            <div className="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+              <p>
+                {cookieStatus.legacy} cookie(s) in this profile use the old format. Convert them to the portable format now?
+              </p>
+              <p className="mt-1 text-amber-200/70">
+                A backup is saved before conversion. Without converting, old cookies stay readable only on this machine.
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void runCookieMigration()}
+                  disabled={migratingCookies}
+                  className="btn-primary text-xs"
+                >
+                  {migratingCookies ? "Converting..." : "Convert & enable"}
+                </button>
+                <button
+                  type="button"
+                  onClick={enableWithoutConverting}
+                  disabled={migratingCookies}
+                  className="btn-secondary text-xs"
+                >
+                  Enable without converting
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPortablePrompt(false)}
+                  disabled={migratingCookies}
+                  className="text-xs text-gray-400 hover:text-gray-200 px-2 py-1"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+          {!portablePrompt && cookieStatus && cookieStatus.legacy > 0 && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-gray-400">
+              <span>{cookieStatus.legacy} old-format cookie(s) can be converted.</span>
+              <button
+                type="button"
+                onClick={() => void runCookieMigration()}
+                disabled={migratingCookies}
+                className="btn-secondary text-xs"
+              >
+                {migratingCookies ? "Converting..." : "Convert cookies"}
+              </button>
+            </div>
+          )}
+          {cookieStatus && cookieStatus.unsupported > 0 && (
+            <p className="mt-2 text-xs text-amber-300">
+              {cookieStatus.unsupported} cookie(s) use an unrecognized format and were left unchanged.
+            </p>
+          )}
           <div className="mt-3">
             <label className="label">Default search engine</label>
             <select

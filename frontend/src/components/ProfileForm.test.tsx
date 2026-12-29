@@ -1,7 +1,27 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Profile, SingboxConfig } from "../lib/api";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "../lib/api";
+import type { Profile, PortableCookieStatus, SingboxConfig } from "../lib/api";
 import { ProfileForm } from "./ProfileForm";
+
+const emptyCookieStatus: PortableCookieStatus = {
+  profile_id: "p1",
+  exists: true,
+  total: 0,
+  portable: 0,
+  legacy: 0,
+  plaintext: 0,
+  unsupported: 0,
+};
+
+beforeEach(() => {
+  vi.spyOn(api, "getPortableCookieStatus").mockResolvedValue(emptyCookieStatus);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 function profile(status: Profile["status"]): Profile {
   return {
@@ -113,6 +133,199 @@ describe("ProfileForm defaults", () => {
   });
 });
 
+describe("ProfileForm portable cookies", () => {
+  it("defaults new profiles to portable cookies", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ProfileForm
+        profile={null}
+        hostOs="linux"
+        viewerMode="vnc"
+        onSave={onSave}
+        onCancel={vi.fn()}
+      />,
+    );
+    const checkbox = screen.getByLabelText(/Portable cookies/) as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+
+    fireEvent.change(screen.getByPlaceholderText("e.g. Amazon Seller #1"), {
+      target: { value: "New Profile" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({ portable_cookies: true }),
+      ),
+    );
+  });
+
+  it("prompts to convert old cookies when enabling portable cookies", async () => {
+    const legacyStatus: PortableCookieStatus = {
+      ...emptyCookieStatus,
+      total: 3,
+      legacy: 3,
+    };
+    const migrate = vi
+      .spyOn(api, "getPortableCookieStatus")
+      .mockResolvedValue(legacyStatus);
+    const migrateCookies = vi.spyOn(api, "migratePortableCookies").mockResolvedValue({
+      ...emptyCookieStatus,
+      total: 3,
+      portable: 3,
+      legacy: 0,
+      dry_run: false,
+      converted: 3,
+      backup_path: "/data/backups/cookies/p1/Cookies-test.bak",
+      portable_cookies: true,
+    });
+
+    render(
+      <ProfileForm
+        profile={profile("stopped")}
+        hostOs="linux"
+        viewerMode="vnc"
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText(/3 old-format cookie\(s\) can be converted/)).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText(/Portable cookies/));
+    expect(await screen.findByText(/3 cookie\(s\) in this profile use the old format/)).toBeTruthy();
+    expect(migrate).toHaveBeenCalledWith("p1");
+    expect(migrateCookies).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Enable without converting" }));
+    expect((screen.getByLabelText(/Portable cookies/) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText(/old-format cookie\(s\) were left unchanged/)).toBeTruthy();
+    expect(migrateCookies).not.toHaveBeenCalled();
+  });
+
+  it("converts old cookies and enables the setting", async () => {
+    const legacyStatus: PortableCookieStatus = {
+      ...emptyCookieStatus,
+      total: 3,
+      legacy: 3,
+    };
+    vi.spyOn(api, "getPortableCookieStatus").mockResolvedValue(legacyStatus);
+    const migrateCookies = vi.spyOn(api, "migratePortableCookies").mockResolvedValue({
+      ...emptyCookieStatus,
+      total: 3,
+      portable: 3,
+      legacy: 0,
+      dry_run: false,
+      converted: 3,
+      backup_path: "/data/backups/cookies/p1/Cookies-test.bak",
+      portable_cookies: true,
+    });
+
+    render(
+      <ProfileForm
+        profile={profile("stopped")}
+        hostOs="linux"
+        viewerMode="vnc"
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText(/3 old-format cookie\(s\) can be converted/)).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText(/Portable cookies/));
+    fireEvent.click(await screen.findByRole("button", { name: "Convert & enable" }));
+
+    await waitFor(() => expect(migrateCookies).toHaveBeenCalledWith("p1"));
+    expect((screen.getByLabelText(/Portable cookies/) as HTMLInputElement).checked).toBe(true);
+    expect(await screen.findByText(/Converted 3 cookie\(s\) to the portable format/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Convert & enable" })).toBeNull();
+  });
+
+  it("keeps the checkbox off when the conversion prompt is cancelled", async () => {
+    vi.spyOn(api, "getPortableCookieStatus").mockResolvedValue({
+      ...emptyCookieStatus,
+      total: 2,
+      legacy: 2,
+    });
+    const migrateCookies = vi.spyOn(api, "migratePortableCookies");
+
+    render(
+      <ProfileForm
+        profile={profile("stopped")}
+        hostOs="linux"
+        viewerMode="vnc"
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    fireEvent.click(await screen.findByLabelText(/Portable cookies/));
+    const prompt = await screen.findByText(/2 cookie\(s\) in this profile use the old format/);
+    fireEvent.click(within(prompt.parentElement as HTMLElement).getByRole("button", { name: "Cancel" }));
+
+    expect((screen.getByLabelText(/Portable cookies/) as HTMLInputElement).checked).toBe(false);
+    expect(screen.queryByRole("button", { name: "Convert & enable" })).toBeNull();
+    expect(migrateCookies).not.toHaveBeenCalled();
+  });
+
+  it("shows a conversion error without enabling the checkbox", async () => {
+    vi.spyOn(api, "getPortableCookieStatus").mockResolvedValue({
+      ...emptyCookieStatus,
+      total: 1,
+      legacy: 1,
+    });
+    vi.spyOn(api, "migratePortableCookies").mockRejectedValue(
+      new Error("migration failed"),
+    );
+
+    render(
+      <ProfileForm
+        profile={profile("stopped")}
+        hostOs="linux"
+        viewerMode="vnc"
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    fireEvent.click(await screen.findByLabelText(/Portable cookies/));
+    fireEvent.click(await screen.findByRole("button", { name: "Convert & enable" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Cookie conversion failed");
+    expect((screen.getByLabelText(/Portable cookies/) as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByRole("button", { name: "Convert & enable" })).toBeTruthy();
+  });
+
+  it("converts from the inline button without toggling first", async () => {
+    vi.spyOn(api, "getPortableCookieStatus").mockResolvedValue({
+      ...emptyCookieStatus,
+      total: 2,
+      legacy: 2,
+    });
+    const migrateCookies = vi.spyOn(api, "migratePortableCookies").mockResolvedValue({
+      ...emptyCookieStatus,
+      total: 2,
+      portable: 2,
+      legacy: 0,
+      dry_run: false,
+      converted: 2,
+      backup_path: null,
+      portable_cookies: true,
+    });
+
+    render(
+      <ProfileForm
+        profile={profile("stopped")}
+        hostOs="linux"
+        viewerMode="vnc"
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Convert cookies" }));
+    await waitFor(() => expect(migrateCookies).toHaveBeenCalledWith("p1"));
+    await waitFor(() =>
+      expect((screen.getByLabelText(/Portable cookies/) as HTMLInputElement).checked).toBe(true),
+    );
+  });
+});
+
 describe("ProfileForm read-only mode", () => {
   it("shows running configuration as read-only", () => {
     render(
@@ -136,8 +349,6 @@ describe("ProfileForm read-only mode", () => {
 });
 
 describe("ProfileForm duplicate split button", () => {
-  afterEach(() => vi.unstubAllGlobals());
-
   it("Escape closes the menu and returns focus to the trigger", () => {
     renderForm("stopped");
     const trigger = screen.getByLabelText("Duplicate options");

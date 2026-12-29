@@ -51,7 +51,7 @@ CREATE TABLE profiles (
     capture_preview BOOLEAN DEFAULT 1,
     restore_session BOOLEAN DEFAULT 1,
     transparent_proxy BOOLEAN DEFAULT 0,
-    portable_cookies BOOLEAN DEFAULT 0,
+    portable_cookies BOOLEAN DEFAULT 1,
     notes TEXT,
     user_data_dir TEXT NOT NULL,
     created_at TEXT NOT NULL,
@@ -145,6 +145,11 @@ def _rebuild_profiles(conn: sqlite3.Connection, old_columns: set[str]) -> None:
         if copied:
             cols = ", ".join(copied)
             conn.execute(f"INSERT INTO profiles_new ({cols}) SELECT {cols} FROM profiles")
+
+        # Existing profiles keep legacy cookies until they are converted; only
+        # newly created profiles default to portable cookies.
+        if "portable_cookies" not in old_columns:
+            conn.execute("UPDATE profiles_new SET portable_cookies = 0")
 
         # Preserve the user's old broad GPU preference while discarding the
         # brittle free-text vendor/renderer fields. Explicit gpu_family values
@@ -252,7 +257,7 @@ def create_profile(
         "capture_preview": fields.get("capture_preview", True),
         "restore_session": fields.get("restore_session", True),
         "transparent_proxy": fields.get("transparent_proxy", False),
-        "portable_cookies": fields.get("portable_cookies", False), "notes": fields.get("notes"),
+        "portable_cookies": fields.get("portable_cookies", True), "notes": fields.get("notes"),
         "user_data_dir": user_data_dir, "created_at": now, "updated_at": now,
         "browser_version": fields.get("browser_version"),
         "singbox_config_id": fields.get("singbox_config_id"),
