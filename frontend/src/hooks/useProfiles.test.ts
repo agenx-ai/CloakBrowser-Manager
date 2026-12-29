@@ -178,6 +178,46 @@ describe("useProfiles", () => {
     expect(result.current.profiles.map((p) => p.id)).toEqual(["clone-1", "abc-123"]);
   });
 
+  it("launch marks the profile starting until the request finishes", async () => {
+    mockApi.listProfiles.mockResolvedValueOnce([fakeProfile]);
+    let resolveLaunch!: (value: unknown) => void;
+    mockApi.launchProfile.mockReturnValue(
+      new Promise((resolve) => {
+        resolveLaunch = resolve;
+      }),
+    );
+    const running = { ...fakeProfile, status: "running" as const };
+    mockApi.listProfiles.mockResolvedValue([running]);
+
+    const { result } = renderHook(() => useProfiles());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    let pending!: Promise<unknown>;
+    act(() => {
+      pending = result.current.launch("abc-123");
+    });
+    expect(result.current.profiles[0].status).toBe("starting");
+
+    await act(async () => {
+      resolveLaunch({ profile_id: "abc-123", status: "running" });
+      await pending;
+    });
+    expect(result.current.profiles[0].status).toBe("running");
+  });
+
+  it("launch resets to the server state when it fails", async () => {
+    mockApi.listProfiles.mockResolvedValue([fakeProfile]);
+    mockApi.launchProfile.mockRejectedValue(new Error("license denied"));
+
+    const { result } = renderHook(() => useProfiles());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await act(async () => {
+      await expect(result.current.launch("abc-123")).rejects.toThrow("license denied");
+    });
+    expect(result.current.profiles[0].status).toBe("stopped");
+  });
+
   it("sets error on fetch failure", async () => {
     mockApi.listProfiles.mockRejectedValue(new Error("Network error"));
 

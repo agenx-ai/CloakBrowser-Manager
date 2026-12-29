@@ -150,6 +150,8 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
   const { profiles, loading, error, create, update, remove, reorder, launch, stop, reset, duplicate } = useProfiles();
   const [page, setPage] = useState<Page>("profiles");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
   const [view, setView] = useState<View>("empty");
   const [profileTab, setProfileTab] = useState<ProfileTab>("config");
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -159,6 +161,7 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [launchError, setLaunchError] = useState<LaunchDenial | null>(null);
+  const launchTabTargetRef = useRef<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [stopped, setStopped] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH_PX);
@@ -295,6 +298,17 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
     }
   }, [view, selected, profileTab]);
 
+  useEffect(() => {
+    if (!selected || launchTabTargetRef.current !== selected.id) return;
+    if (selected.status === "running") {
+      launchTabTargetRef.current = null;
+      setView("edit");
+      setProfileTab("browser");
+    } else if (selected.status === "stopped") {
+      launchTabTargetRef.current = null;
+    }
+  }, [selected]);
+
   // Switching profiles clears the banner (like X); a post-handshake denial
   // (profile.last_error, arriving via the poll) shows only while its own
   // profile stays selected, never carried across a switch.
@@ -349,13 +363,12 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
 
   const handleLaunch = useCallback(async () => {
     if (!selectedId) return;
+    const targetId = selectedId;
+    launchTabTargetRef.current = targetId;
     setLaunchError(null);
     try {
-      const result = await launch(selectedId);
-      if (result) {
-        setView("edit");
-        setProfileTab("browser");
-      }
+      await launch(targetId);
+      if (selectedIdRef.current === targetId) setView("edit");
     } catch (err) {
       // A license denial (out of seats, bad/expired key) → 402/403 with a
       // structured detail; surface it in the top banner.
@@ -376,9 +389,12 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
 
   const handleStop = useCallback(async () => {
     if (!selectedId) return;
-    await stop(selectedId);
-    setView("edit");
-    setProfileTab("config");
+    const targetId = selectedId;
+    await stop(targetId);
+    if (selectedIdRef.current === targetId) {
+      setView("edit");
+      setProfileTab("config");
+    }
   }, [selectedId, stop]);
 
   const handleReset = useCallback(async () => {
@@ -535,7 +551,9 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
                   title={
                     selected.status === "running"
                       ? undefined
-                      : "Start the profile to open the browser"
+                      : selected.status === "starting"
+                        ? "Profile is starting"
+                        : "Start the profile to open the browser"
                   }
                   onClick={() => setProfileTab("browser")}
                   className={`rounded px-2 py-0.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
@@ -566,7 +584,7 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
             <SystemStatusBadge status={systemStatus} />
             {selected && (
               <ProfileEgressBadge
-                key={selected.id}
+                key={`egress-${selected.id}`}
                 profile={selected}
                 hidden={page !== "profiles"}
               />
@@ -587,7 +605,7 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
             </button>
             {page === "profiles" && selected && (
               <LaunchButton
-                key={selected.id}
+                key={`launch-${selected.id}`}
                 status={selected.status}
                 onLaunch={handleLaunch}
                 onStop={handleStop}
@@ -688,7 +706,7 @@ function AppContent({ authRequired, onLogout }: AppContentProps) {
                         profile={selected}
                         hostOs={systemStatus?.host_os ?? null}
                         viewerMode={systemStatus?.viewer_mode ?? null}
-                        readOnly={selected.status === "running"}
+                        readOnly={selected.status !== "stopped"}
                         onSave={handleUpdate}
                         onDelete={handleDelete}
                         onReset={handleReset}

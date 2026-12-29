@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { api, type Profile } from "./lib/api";
@@ -304,6 +304,166 @@ describe("App", () => {
       screen.getAllByRole("button", { name: /Refresh kernel exit IP/ }),
     ).toHaveLength(1);
     expect(mockApi.getProfileEgress).toHaveBeenCalledTimes(callsAfterSelect);
+  });
+
+  it("replaces the egress badge when switching profiles", async () => {
+    window.localStorage.clear();
+    mockUseProfiles.mockReturnValue({
+      profiles: [
+        profileFixture({ id: "p-a", name: "Profile A", status: "running" }),
+        profileFixture({ id: "p-b", name: "Profile B", status: "running" }),
+      ],
+      loading: false,
+      error: null,
+      refresh: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      reorder: vi.fn(),
+      launch: vi.fn(),
+      stop: vi.fn(),
+      reset: vi.fn(),
+      duplicate: vi.fn(),
+    });
+    mockApi.getProfileEgress.mockResolvedValue({
+      ok: true,
+      ip: "203.0.113.5",
+      country: "US",
+      city: "Ashburn",
+      timezone: "America/New_York",
+      latency_ms: 30,
+      error: null,
+      checked_at: "2026-12-28T12:00:00Z",
+      cached: false,
+    });
+    render(<App />);
+
+    fireEvent.click(await screen.findByText("Profile A"));
+    await waitFor(() => expect(screen.getAllByText("US · 203.0.113.5")).toHaveLength(1));
+    fireEvent.click(screen.getByText("Profile B"));
+    await waitFor(() => expect(mockApi.getProfileEgress).toHaveBeenCalledTimes(2));
+
+    expect(screen.getAllByText("US · 203.0.113.5")).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /Refresh kernel exit IP/ })).toHaveLength(1);
+  });
+
+  it("shows a launching profile consistently in the sidebar and top bar", async () => {
+    window.localStorage.clear();
+    mockUseProfiles.mockReturnValue({
+      profiles: [
+        profileFixture({ id: "starting-1", name: "Starting", status: "starting" }),
+      ],
+      loading: false,
+      error: null,
+      refresh: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      reorder: vi.fn(),
+      launch: vi.fn(),
+      stop: vi.fn(),
+      reset: vi.fn(),
+      duplicate: vi.fn(),
+    });
+    render(<App />);
+
+    fireEvent.click(await screen.findByText("Starting"));
+
+    expect(screen.getAllByTitle("starting").length).toBeGreaterThanOrEqual(2);
+    const launchButton = screen.getByRole("button", {
+      name: /Launching\.\.\./,
+    }) as HTMLButtonElement;
+    expect(launchButton.disabled).toBe(true);
+    expect(
+      (screen.getByRole("tab", { name: "Browser" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      screen.getByText(/Configuration is read-only until the profile is stopped/),
+    ).toBeTruthy();
+  });
+
+  it("does not switch tabs on another profile when a launch finishes", async () => {
+    window.localStorage.clear();
+    let resolveLaunch!: (value: unknown) => void;
+    const launch = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveLaunch = resolve;
+        }),
+    );
+    mockUseProfiles.mockReturnValue({
+      profiles: [
+        profileFixture({ id: "p-a", name: "Profile A", status: "stopped" }),
+        profileFixture({ id: "p-b", name: "Profile B", status: "stopped" }),
+      ],
+      loading: false,
+      error: null,
+      refresh: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      reorder: vi.fn(),
+      launch,
+      stop: vi.fn(),
+      reset: vi.fn(),
+      duplicate: vi.fn(),
+    });
+    render(<App />);
+
+    fireEvent.click(await screen.findByText("Profile A"));
+    fireEvent.click(screen.getByRole("button", { name: /^Launch$/ }));
+    fireEvent.click(screen.getByText("Profile B"));
+    await act(async () => {
+      resolveLaunch({ profile_id: "p-a", status: "running" });
+    });
+
+    expect(
+      screen.getByRole("tab", { name: "Configuration" }).getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(
+      (screen.getByRole("tab", { name: "Browser" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  it("switches to Browser when a launched profile becomes running", async () => {
+    window.localStorage.clear();
+    const makeProfiles = (status: Profile["status"]) => ({
+      profiles: [profileFixture({ id: "p-a", name: "Profile A", status })],
+      loading: false,
+      error: null,
+      refresh: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      reorder: vi.fn(),
+      launch: vi.fn().mockResolvedValue({ profile_id: "p-a", status: "starting" }),
+      stop: vi.fn(),
+      reset: vi.fn(),
+      duplicate: vi.fn(),
+    });
+    mockUseProfiles.mockReturnValue(makeProfiles("stopped"));
+    const { rerender } = render(<App />);
+
+    fireEvent.click(await screen.findByText("Profile A"));
+    fireEvent.click(screen.getByRole("button", { name: /^Launch$/ }));
+    await waitFor(() =>
+      expect(
+        mockUseProfiles.mock.results[0]?.value.launch,
+      ).toHaveBeenCalled(),
+    );
+    mockUseProfiles.mockReturnValue(makeProfiles("starting"));
+    rerender(<App />);
+    expect(
+      screen.getByRole("tab", { name: "Configuration" }).getAttribute("aria-selected"),
+    ).toBe("true");
+    mockUseProfiles.mockReturnValue(makeProfiles("running"));
+    rerender(<App />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("tab", { name: "Browser" }).getAttribute("aria-selected"),
+      ).toBe("true");
+    });
   });
 
   it("resizes the sidebar by dragging its separator", async () => {

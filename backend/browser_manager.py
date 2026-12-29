@@ -307,6 +307,7 @@ class BrowserManager:
         # the reason. get_status() returns this so the frontend can show it.
         self._last_errors: dict[str, dict[str, str]] = {}
         self._launching: set[str] = set()  # profile IDs currently being launched
+        self._launch_tasks: dict[str, asyncio.Task] = {}
         # Reservations held while a context is closing (stop(), a self-exit, a
         # failed launch's cleanup). Counted per reservation so one operation's
         # cleanup can never release another's; see _reserve_stopping().
@@ -425,7 +426,65 @@ class BrowserManager:
             result.update(country=country, city=city, timezone=timezone)
         return result
 
-    async def launch(self, profile: dict[str, Any]) -> RunningProfile:
+    async def _reserve_launch_locked(self, profile_id: str) -> None:
+        if profile_id in self._held:
+            raise ProfileBusyError(
+                f"Profile {profile_id} is busy: its browser state is being copied or reset"
+            )
+        if profile_id in self._stopping:
+            # The previous browser is still closing. Starting another Chrome
+            # on the same directory now would fight it for the profile — and
+            # in Docker mode the launch would even delete its Singleton lock.
+            raise ProfileBusyError(f"Profile {profile_id} is still closing; retry shortly")
+        if profile_id in self.running or profile_id in self._launching:
+            raise RuntimeError(f"Profile {profile_id} is already running")
+        self._launching.add(profile_id)
+        # Fresh attempt — drop any stale denial from a previous launch so the
+        # status poll doesn't keep showing an old "out of seats" message.
+        self._last_errors.pop(profile_id, None)
+
+    async def start_launch(self, profile: dict[str, Any]) -> None:
+        """Reserve the profile and launch it in the background.
+
+        The reservation is synchronous (under the lock) so status polls and
+        duplicate requests observe "starting" immediately.
+        """
+        profile_id = profile["id"]
+        async with self._lock:
+            await self._reserve_launch_locked(profile_id)
+        task = asyncio.create_task(self._run_launch_task(profile))
+        self._launch_tasks[profile_id] = task
+
+    async def _run_launch_task(self, profile: dict[str, Any]) -> None:
+        profile_id = profile["id"]
+        try:
+            await self.launch(profile, _pre_reserved=True)
+        except asyncio.CancelledError:
+            raise
+        except CloakBrowserLicenseError as exc:
+            self._last_errors[profile_id] = license_error_detail(exc)
+            logger.warning("License denial launching profile %s: %s", profile_id, exc)
+        except ValueError as exc:
+            self._last_errors[profile_id] = {"message": str(exc), "reason": "launch"}
+            logger.warning("Invalid launch configuration for %s: %s", profile_id, exc)
+        except ProfileBusyError as exc:
+            self._last_errors[profile_id] = {"message": str(exc), "reason": "launch"}
+            logger.warning("Launch refused for %s: %s", profile_id, exc)
+        except Exception:
+            self._last_errors[profile_id] = {
+                "message": "Failed to launch browser",
+                "reason": "launch",
+            }
+            logger.error("Failed to launch profile %s", profile_id, exc_info=True)
+        finally:
+            async with self._lock:
+                self._launching.discard(profile_id)
+            if self._launch_tasks.get(profile_id) is asyncio.current_task():
+                self._launch_tasks.pop(profile_id, None)
+
+    async def launch(
+        self, profile: dict[str, Any], *, _pre_reserved: bool = False
+    ) -> RunningProfile:
         """Launch a browser instance using the configured host runtime."""
         profile_id = profile["id"]
 
@@ -443,22 +502,9 @@ class BrowserManager:
             self.runtime.runtime_mode,
         )
 
-        async with self._lock:
-            if profile_id in self._held:
-                raise ProfileBusyError(
-                    f"Profile {profile_id} is busy: its browser state is being copied or reset"
-                )
-            if profile_id in self._stopping:
-                # The previous browser is still closing. Starting another Chrome
-                # on the same directory now would fight it for the profile — and
-                # in Docker mode the launch would even delete its Singleton lock.
-                raise ProfileBusyError(f"Profile {profile_id} is still closing; retry shortly")
-            if profile_id in self.running or profile_id in self._launching:
-                raise RuntimeError(f"Profile {profile_id} is already running")
-            self._launching.add(profile_id)
-            # Fresh attempt — drop any stale denial from a previous launch so the
-            # status poll doesn't keep showing an old "out of seats" message.
-            self._last_errors.pop(profile_id, None)
+        if not _pre_reserved:
+            async with self._lock:
+                await self._reserve_launch_locked(profile_id)
 
         display: int | None = None
         ws_port: int | None = None
@@ -905,7 +951,12 @@ class BrowserManager:
     def get_status(self, profile_id: str) -> dict[str, Any]:
         """Get running status and viewer capabilities for a profile."""
         running = self.running.get(profile_id)
-        state = "running" if running else "stopped"
+        if running:
+            state = "running"
+        elif profile_id in self._launching:
+            state = "starting"
+        else:
+            state = "stopped"
         status = {
             "status": state,
             "runtime_mode": self.runtime.runtime_mode,
@@ -920,7 +971,11 @@ class BrowserManager:
             # Set when the last launch closed on a license denial (post-handshake
             # out-of-seats / bad key). Only meaningful while stopped; cleared on
             # the next launch. {message, reason, upgrade_url?} or None.
-            "last_error": None if running else self._last_errors.get(profile_id),
+            "last_error": (
+                None
+                if running or state == "starting"
+                else self._last_errors.get(profile_id)
+            ),
         }
         return status
 

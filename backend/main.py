@@ -44,7 +44,6 @@ load_env_file()
 
 from . import artifacts
 from . import database as db
-from cloakbrowser.license import CloakBrowserLicenseError
 from .license.errors import KernelBusyError, LicenseError, ProvisionBusyError
 from .license.service import LicenseService
 from .singbox import singbox_manager
@@ -59,8 +58,6 @@ from .browser_manager import (
     BrowserManager,
     ProfileBusyError,
     SCREENSHOT_FILENAME,
-    is_seat_limit_error,
-    license_error_detail,
     test_proxy,
 )
 from .models import (
@@ -1261,32 +1258,20 @@ async def launch_profile(profile_id: str):
         raise HTTPException(status_code=409, detail="Profile is already running")
 
     try:
-        running = await browser_mgr.launch(profile)
-    except CloakBrowserLicenseError as exc:
-        # Out of seats / bad key / expired / server unreachable — surface the real
-        # reason instead of a flat "failed to launch". 402 for the seat case (with
-        # an upgrade CTA), 403 for the other license problems.
-        logger.warning("License denial launching profile %s: %s", profile_id, exc)
-        detail = license_error_detail(exc)
-        raise HTTPException(status_code=402 if is_seat_limit_error(exc) else 403, detail=detail)
+        await browser_mgr.start_launch(profile)
     except ProfileBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except Exception as exc:
-        logger.error(
-            "Failed to launch profile %s: %s", profile_id, exc, exc_info=True
-        )
-        raise HTTPException(status_code=500, detail="Failed to launch browser")
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
     return LaunchResponse(
         profile_id=profile_id,
-        status="running",
+        status="starting",
         runtime_mode=browser_mgr.runtime.runtime_mode,
         viewer_mode=browser_mgr.runtime.viewer_mode,
-        vnc_ws_port=running.ws_port,
-        display=f":{running.display}" if running.display is not None else None,
-        cdp_url=f"/api/profiles/{profile_id}/cdp",
+        vnc_ws_port=None,
+        display=None,
+        cdp_url=None,
     )
 
 

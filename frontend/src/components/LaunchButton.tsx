@@ -2,7 +2,7 @@ import { Play, Square, Loader2 } from "lucide-react";
 import { useState } from "react";
 
 interface LaunchButtonProps {
-  status: "running" | "stopped";
+  status: "running" | "stopped" | "starting";
   onLaunch: () => Promise<void>;
   onStop: () => Promise<void>;
 }
@@ -27,7 +27,7 @@ export function LaunchButton({ status, onLaunch, onStop }: LaunchButtonProps) {
     }
   };
 
-  if (loading) {
+  if (loading || status === "starting") {
     const label = status === "running" ? "Stopping..." : "Launching...";
     return (
       <button disabled className="btn-secondary opacity-60 cursor-not-allowed flex items-center gap-1.5">

@@ -1,15 +1,24 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type Profile, type ProfileCreateData } from "../lib/api";
 
 export function useProfiles() {
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const pendingLaunches = useRef(new Set<string>());
 
   const refresh = useCallback(async () => {
     try {
       const data = await api.listProfiles();
-      setProfiles(data);
+      setProfiles(
+        data.map((profile) =>
+          pendingLaunches.current.has(profile.id) &&
+          profile.status === "stopped" &&
+          !profile.last_error
+            ? { ...profile, status: "starting" }
+            : profile,
+        ),
+      );
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to fetch profiles");
@@ -18,12 +27,21 @@ export function useProfiles() {
     }
   }, []);
 
+  const hasStarting = profiles.some((p) => p.status === "starting");
+
   useEffect(() => {
     refresh();
     // Poll for status changes every 3 seconds
     const interval = setInterval(refresh, 3000);
     return () => clearInterval(interval);
   }, [refresh]);
+
+  useEffect(() => {
+    if (!hasStarting) return;
+    // Launching is tracked by the backend; poll faster until it settles.
+    const interval = setInterval(refresh, 1000);
+    return () => clearInterval(interval);
+  }, [refresh, hasStarting]);
 
   const create = useCallback(
     async (data: ProfileCreateData): Promise<Profile | undefined> => {
@@ -85,12 +103,28 @@ export function useProfiles() {
 
   const launch = useCallback(
     async (id: string) => {
+      // Optimistically mark the profile as starting so the sidebar dot and the
+      // top-bar button agree immediately; the server reports "starting" too, so
+      // switching profiles or refreshing keeps the state.
+      pendingLaunches.current.add(id);
+      setProfiles((prev) =>
+        prev.map((p) =>
+          p.id === id ? { ...p, status: "starting", last_error: null } : p,
+        ),
+      );
       // Don't swallow: a launch denial (out of seats, bad/expired key) carries a
       // structured reason + upgrade CTA that LaunchButton renders. Re-throw so it
       // reaches the button's own catch instead of a flat hook-level banner.
-      const result = await api.launchProfile(id);
-      await refresh();
-      return result;
+      try {
+        const result = await api.launchProfile(id);
+        pendingLaunches.current.delete(id);
+        await refresh();
+        return result;
+      } catch (err) {
+        pendingLaunches.current.delete(id);
+        await refresh();
+        throw err;
+      }
     },
     [refresh],
   );

@@ -51,7 +51,7 @@ export interface Profile {
   updated_at: string;
   sort_order: number;
   tags: { tag: string; color: string | null }[];
-  status: "running" | "stopped";
+  status: "running" | "stopped" | "starting";
   runtime_mode: RuntimeMode;
   viewer_mode: ViewerMode;
   vnc_ws_port: number | null;
@@ -63,7 +63,7 @@ export interface Profile {
 
 export interface LaunchDenial {
   message: string;
-  reason: "seat_limit" | "license";
+  reason: "seat_limit" | "license" | "launch";
   upgrade_url?: string;
 }
 

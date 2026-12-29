@@ -229,24 +229,87 @@ def test_launch_already_running(app_client: TestClient):
     main.browser_mgr.running.pop(pid, None)
 
 
-def test_launch_invalid_proxy_400(app_client: TestClient):
-    """ValueError from browser_mgr.launch should map to 400."""
+def _wait_launch_settled(app_client: TestClient, pid: str) -> dict:
+    deadline = time.monotonic() + 2.0
+    profile = {}
+    while time.monotonic() < deadline:
+        profile = app_client.get(f"/api/profiles/{pid}").json()
+        if profile["status"] != "starting":
+            return profile
+        time.sleep(0.01)
+    return profile
+
+
+def test_launch_invalid_proxy_reports_error_on_status(
+    app_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    """Launch is async; ValueError is surfaced through the profile's last_error."""
     create = app_client.post("/api/profiles", json={"name": "BadProxy"})
     pid = create.json()["id"]
-    main.browser_mgr.launch = AsyncMock(side_effect=ValueError("Invalid proxy scheme 'ftp'"))
+    monkeypatch.setattr(
+        main.browser_mgr,
+        "launch",
+        AsyncMock(side_effect=ValueError("Invalid proxy scheme 'ftp'")),
+    )
     resp = app_client.post(f"/api/profiles/{pid}/launch")
-    assert resp.status_code == 400
-    assert "ftp" in resp.json()["detail"]
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "starting"
+    profile = _wait_launch_settled(app_client, pid)
+    assert profile["status"] == "stopped"
+    assert "ftp" in profile["last_error"]["message"]
+    assert profile["last_error"]["reason"] == "launch"
 
 
-def test_launch_failure_500(app_client: TestClient):
-    """Generic exception from browser_mgr.launch should map to 500."""
+def test_launch_failure_is_reported_on_status(
+    app_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    """Generic exception from browser_mgr.launch is surfaced via last_error."""
     create = app_client.post("/api/profiles", json={"name": "Crash"})
     pid = create.json()["id"]
-    main.browser_mgr.launch = AsyncMock(side_effect=RuntimeError("Xvnc failed"))
+    monkeypatch.setattr(
+        main.browser_mgr,
+        "launch",
+        AsyncMock(side_effect=RuntimeError("Xvnc failed")),
+    )
     resp = app_client.post(f"/api/profiles/{pid}/launch")
-    assert resp.status_code == 500
-    assert resp.json()["detail"] == "Failed to launch browser"
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "starting"
+    profile = _wait_launch_settled(app_client, pid)
+    assert profile["status"] == "stopped"
+    assert profile["last_error"]["message"] == "Failed to launch browser"
+    assert profile["last_error"]["reason"] == "launch"
+
+
+def test_launch_is_async_and_reports_starting(
+    app_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    create = app_client.post("/api/profiles", json={"name": "Slow"})
+    pid = create.json()["id"]
+    gate = threading.Event()
+    entered = threading.Event()
+
+    async def slow_launch(profile, *, _pre_reserved=False):
+        assert _pre_reserved is True
+        entered.set()
+        await asyncio.to_thread(gate.wait, 2)
+        return MagicMock(spec=RunningProfile)
+
+    monkeypatch.setattr(main.browser_mgr, "launch", slow_launch)
+    try:
+        resp = app_client.post(f"/api/profiles/{pid}/launch")
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "starting"
+        assert entered.wait(2)
+        starting = app_client.get(f"/api/profiles/{pid}").json()
+        assert starting["status"] == "starting"
+        assert starting["last_error"] is None
+        again = app_client.post(f"/api/profiles/{pid}/launch")
+        assert again.status_code == 409
+    finally:
+        gate.set()
+    settled = _wait_launch_settled(app_client, pid)
+    assert settled["status"] == "stopped"
+    assert settled["last_error"] is None
 
 
 def test_native_launch_has_no_vnc_display(
@@ -674,6 +737,24 @@ def test_profile_response_has_status_field(app_client: TestClient):
     for profile in resp.json():
         assert "status" in profile
         assert profile["status"] in ("running", "stopped")
+
+
+def test_profile_status_reports_starting_while_launching(app_client: TestClient):
+    create = app_client.post("/api/profiles", json={"name": "Starting"})
+    pid = create.json()["id"]
+    main.browser_mgr._launching.add(pid)
+    try:
+        detail = app_client.get(f"/api/profiles/{pid}").json()
+        assert detail["status"] == "starting"
+        assert detail["cdp_url"] is None
+        status = app_client.get(f"/api/profiles/{pid}/status").json()
+        assert status["status"] == "starting"
+        listed = next(p for p in app_client.get("/api/profiles").json() if p["id"] == pid)
+        assert listed["status"] == "starting"
+    finally:
+        main.browser_mgr._launching.discard(pid)
+    stopped = app_client.get(f"/api/profiles/{pid}/status").json()
+    assert stopped["status"] == "stopped"
 
 
 def test_profile_response_has_cdp_url_field(app_client: TestClient):
