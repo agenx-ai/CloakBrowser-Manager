@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import json
 import random
+import secrets
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -24,7 +25,7 @@ _PROFILE_COLUMNS = (
     "extension_paths", "allow_3p_cookies", "search_engine", "capture_preview",
     "restore_session", "transparent_proxy", "portable_cookies", "notes", "user_data_dir",
     "created_at", "updated_at", "sort_order",
-    "browser_version", "singbox_config_id",
+    "browser_version", "singbox_config_id", "cdp_token",
 )
 
 _PROFILE_SCHEMA = """
@@ -58,7 +59,8 @@ CREATE TABLE profiles (
     updated_at TEXT NOT NULL,
     sort_order INTEGER NOT NULL DEFAULT 0,
     browser_version TEXT,
-    singbox_config_id TEXT
+    singbox_config_id TEXT,
+    cdp_token TEXT NOT NULL
 )
 """
 
@@ -73,6 +75,12 @@ def get_db():
         yield conn
     finally:
         conn.close()
+
+
+def _create_profile_cdp_token_index(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_cdp_token ON profiles(cdp_token)"
+    )
 
 
 def _create_tags_table(conn: sqlite3.Connection) -> None:
@@ -144,7 +152,23 @@ def _rebuild_profiles(conn: sqlite3.Connection, old_columns: set[str]) -> None:
         copied = [column for column in _PROFILE_COLUMNS if column in old_columns]
         if copied:
             cols = ", ".join(copied)
-            conn.execute(f"INSERT INTO profiles_new ({cols}) SELECT {cols} FROM profiles")
+            if "cdp_token" in old_columns:
+                conn.execute(f"INSERT INTO profiles_new ({cols}) SELECT {cols} FROM profiles")
+            else:
+                conn.execute(
+                    f"INSERT INTO profiles_new ({cols}, cdp_token) "
+                    f"SELECT {cols}, '' FROM profiles"
+                )
+                tokens: set[str] = set()
+                for (row_id,) in conn.execute("SELECT id FROM profiles_new").fetchall():
+                    token = new_cdp_token()
+                    while token in tokens:
+                        token = new_cdp_token()
+                    tokens.add(token)
+                    conn.execute(
+                        "UPDATE profiles_new SET cdp_token = ? WHERE id = ?",
+                        (token, row_id),
+                    )
 
         # Existing profiles keep legacy cookies until they are converted; only
         # newly created profiles default to portable cookies.
@@ -175,6 +199,7 @@ def _rebuild_profiles(conn: sqlite3.Connection, old_columns: set[str]) -> None:
                 )
         conn.execute("DROP TABLE profiles")
         conn.execute("ALTER TABLE profiles_new RENAME TO profiles")
+        _create_profile_cdp_token_index(conn)
         _create_tags_table(conn)
         if has_tags:
             conn.execute("""
@@ -196,6 +221,7 @@ def init_db():
         exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='profiles'").fetchone()
         if not exists:
             conn.execute(_PROFILE_SCHEMA)
+            _create_profile_cdp_token_index(conn)
             _create_tags_table(conn)
             _create_artifacts_table(conn)
             _create_singbox_configs_table(conn)
@@ -206,6 +232,7 @@ def init_db():
             _rebuild_profiles(conn, old_columns)
         else:
             _create_tags_table(conn)
+        _create_profile_cdp_token_index(conn)
         _create_artifacts_table(conn)
         _create_singbox_configs_table(conn)
         conn.commit()
@@ -225,6 +252,24 @@ def _json_list(value: Any) -> list[str]:
 
 def new_profile_id() -> str:
     return str(uuid.uuid4())
+
+
+def new_cdp_token() -> str:
+    return "cbp_" + secrets.token_urlsafe(16)
+
+
+def cdp_token_in_use(token: str, *, exclude_profile_id: str | None = None) -> bool:
+    with get_db() as conn:
+        if exclude_profile_id:
+            row = conn.execute(
+                "SELECT 1 FROM profiles WHERE cdp_token = ? AND id != ?",
+                (token, exclude_profile_id),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT 1 FROM profiles WHERE cdp_token = ?", (token,)
+            ).fetchone()
+    return row is not None
 
 
 def user_data_dir_for(profile_id: str) -> str:
@@ -261,6 +306,7 @@ def create_profile(
         "user_data_dir": user_data_dir, "created_at": now, "updated_at": now,
         "browser_version": fields.get("browser_version"),
         "singbox_config_id": fields.get("singbox_config_id"),
+        "cdp_token": fields.get("cdp_token") or new_cdp_token(),
     }
     with get_db() as conn:
         # New profiles land on top of the manual order (smallest sort_order).
@@ -391,7 +437,7 @@ def duplicate_profile(profile_id: str, *, new_id: str | None = None) -> dict[str
     fields = {
         key: value
         for key, value in src.items()
-        if key not in {"id", "name", "fingerprint_seed", "tags",
+        if key not in {"id", "name", "fingerprint_seed", "tags", "cdp_token",
                        "user_data_dir", "created_at", "updated_at", "sort_order"}
     }
     return create_profile(

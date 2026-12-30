@@ -9,6 +9,16 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .runtime import HostOS, RuntimeMode, ViewerMode
 
 
+def _validate_cdp_token(value: str) -> str:
+    if len(value) < 16 or len(value) > 128 or any(
+        ord(char) < 0x21 or ord(char) > 0x7E for char in value
+    ):
+        raise ValueError(
+            "cdp_token must be 16-128 visible ASCII characters without whitespace"
+        )
+    return value
+
+
 class ProfileCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -40,6 +50,19 @@ class ProfileCreate(BaseModel):
     browser_version: str | None = None
     # sing-box config instance whose local mixed inbound carries this profile.
     singbox_config_id: str | None = None
+    # Per-profile credential for this profile's CDP endpoints; blank auto-generates.
+    cdp_token: str | None = None
+
+    @field_validator("cdp_token", mode="before")
+    @classmethod
+    def normalize_cdp_token(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            if not value.strip():
+                return None
+            return _validate_cdp_token(value)
+        return value
 
 
 class ProfileUpdate(BaseModel):
@@ -71,12 +94,24 @@ class ProfileUpdate(BaseModel):
     tags: list[TagCreate] | None = None
     browser_version: str | None = None
     singbox_config_id: str | None = None
+    cdp_token: str | None = None
 
     @field_validator("gpu_family", "search_engine", mode="before")
     @classmethod
     def reject_null_choice(cls, value: object) -> object:
         if value is None:
             raise ValueError("value cannot be null")
+        return value
+
+    @field_validator("cdp_token", mode="before")
+    @classmethod
+    def validate_cdp_token(cls, value: object) -> object:
+        if value is None:
+            raise ValueError(
+                "cdp_token must be 16-128 visible ASCII characters without whitespace"
+            )
+        if isinstance(value, str):
+            return _validate_cdp_token(value)
         return value
 
 
@@ -151,6 +186,7 @@ class ProfileResponse(BaseModel):
     notes: str | None = None
     browser_version: str | None = None
     singbox_config_id: str | None = None
+    cdp_token: str
     user_data_dir: str
     created_at: str
     updated_at: str

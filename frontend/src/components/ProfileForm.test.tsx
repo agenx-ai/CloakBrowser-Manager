@@ -21,6 +21,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  Reflect.deleteProperty(navigator, "clipboard");
 });
 
 function profile(status: Profile["status"]): Profile {
@@ -49,6 +50,9 @@ function profile(status: Profile["status"]): Profile {
     transparent_proxy: false,
     portable_cookies: false,
     notes: null,
+    browser_version: null,
+    singbox_config_id: null,
+    cdp_token: "cbp_abcdefghijklmnopqrstuv",
     tags: [],
     user_data_dir: "/data/profiles/p1",
     created_at: "",
@@ -345,6 +349,151 @@ describe("ProfileForm read-only mode", () => {
     expect((name.closest("fieldset") as HTMLFieldSetElement).disabled).toBe(true);
     const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
+  });
+});
+
+describe("ProfileForm CDP auth token", () => {
+  it("copies the profile CDP info from the header even when read-only", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    render(
+      <ProfileForm
+        profile={profile("running")}
+        hostOs="linux"
+        viewerMode="vnc"
+        readOnly
+        onSave={vi.fn()}
+        onDelete={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    const copyButton = screen.getByRole("button", {
+      name: "Copy CDP connection info",
+    }) as HTMLButtonElement;
+    expect(copyButton.disabled).toBe(false);
+    fireEvent.click(copyButton);
+
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(
+        [
+          "CloakBrowser Profile Info:",
+          "- Profile Name: Work",
+          `- Profile CDP: ${window.location.origin}/api/profiles/p1/cdp`,
+          "- Authorization: Bearer cbp_abcdefghijklmnopqrstuv",
+        ].join("\n"),
+      ),
+    );
+  });
+
+  it("loads the token and disables the field while running", async () => {
+    render(
+      <ProfileForm
+        profile={profile("running")}
+        hostOs="linux"
+        viewerMode="vnc"
+        readOnly
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    const token = screen.getByLabelText("CDP Auth Token") as HTMLInputElement;
+    expect(token.value).toBe("cbp_abcdefghijklmnopqrstuv");
+    const fieldset = token.closest("fieldset") as HTMLFieldSetElement;
+    expect(fieldset.disabled).toBe(true);
+    const generate = screen.getByRole("button", {
+      name: "Generate random CDP token",
+    }) as HTMLButtonElement;
+    expect(generate.closest("fieldset")).toBe(fieldset);
+    await waitFor(() => expect(api.getPortableCookieStatus).toHaveBeenCalled());
+  });
+
+  it("generates a random token and saves it", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ProfileForm
+        profile={profile("stopped")}
+        hostOs="linux"
+        viewerMode="vnc"
+        onSave={onSave}
+        onCancel={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Generate random CDP token" }));
+    const token = (screen.getByLabelText("CDP Auth Token") as HTMLInputElement).value;
+    expect(token).toMatch(/^cbp_[A-Za-z0-9_-]{22}$/);
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ cdp_token: token })),
+    );
+  });
+
+  it("saves a manually entered token", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ProfileForm
+        profile={profile("stopped")}
+        hostOs="linux"
+        viewerMode="vnc"
+        onSave={onSave}
+        onCancel={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("CDP Auth Token"), {
+      target: { value: "manual-token-1234567890" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({ cdp_token: "manual-token-1234567890" }),
+      ),
+    );
+  });
+
+  it("rejects an empty or invalid token before saving", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ProfileForm
+        profile={profile("stopped")}
+        hostOs="linux"
+        viewerMode="vnc"
+        onSave={onSave}
+        onCancel={vi.fn()}
+      />,
+    );
+    const token = screen.getByLabelText("CDP Auth Token") as HTMLInputElement;
+    fireEvent.change(token, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(onSave).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toMatch(/16-128 visible ASCII/);
+
+    fireEvent.change(token, { target: { value: "has space 1234567890" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(onSave).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toMatch(/16-128 visible ASCII/);
+  });
+
+  it("leaves the token blank for the server to generate on create", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ProfileForm
+        profile={null}
+        hostOs="linux"
+        viewerMode="vnc"
+        onSave={onSave}
+        onCancel={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByPlaceholderText("e.g. Amazon Seller #1"), {
+      target: { value: "New Profile" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0].cdp_token).toBeUndefined();
   });
 });
 

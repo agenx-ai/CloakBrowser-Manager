@@ -161,6 +161,7 @@ RELEASE_CHANNEL: str | None = _resolve_setting(
 
 # Paths that bypass authentication even when AUTH_TOKEN is set
 _AUTH_EXEMPT = frozenset({"/api/auth/status", "/api/auth/login", "/api/health"})
+_PROFILE_CDP_PATH_RE = re.compile(r"^/api/profiles/([^/]+)/cdp(?:/.*)?$")
 
 
 def _check_auth(scope: Scope) -> bool:
@@ -189,6 +190,28 @@ def _check_auth(scope: Scope) -> bool:
                     return True
             break
 
+    return False
+
+
+def _check_profile_cdp_auth(scope: Scope) -> bool:
+    """Accept a profile's own cdp_token as Bearer auth for its CDP routes only."""
+    match = _PROFILE_CDP_PATH_RE.fullmatch(scope.get("path", ""))
+    if not match:
+        return False
+    for key, val in scope.get("headers", []):
+        if key != b"authorization":
+            continue
+        auth_value = val.decode("latin-1")
+        if not auth_value.startswith("Bearer "):
+            return False
+        token = auth_value[7:]
+        if not token:
+            return False
+        profile = db.get_profile(match.group(1))
+        if not profile:
+            return False
+        stored = profile.get("cdp_token")
+        return bool(stored) and hmac.compare_digest(token, stored)
     return False
 
 
@@ -300,7 +323,7 @@ class AuthMiddleware:
             await self.app(scope, receive, send)
             return
 
-        if _check_auth(scope):
+        if _check_auth(scope) or _check_profile_cdp_auth(scope):
             await self.app(scope, receive, send)
             return
 
@@ -831,6 +854,8 @@ def _validate_profile_references(
 async def create_profile(req: ProfileCreate):
     _validate_profile_references(req.browser_version, req.singbox_config_id)
     data = req.model_dump()
+    if data.get("cdp_token") and db.cdp_token_in_use(data["cdp_token"]):
+        raise HTTPException(status_code=409, detail="CDP auth token already in use")
     if req.singbox_config_id and "transparent_proxy" not in req.model_fields_set:
         data["transparent_proxy"] = True
     tags = data.pop("tags", None)
@@ -838,7 +863,11 @@ async def create_profile(req: ProfileCreate):
         data["tags"] = [t.model_dump() if hasattr(t, "model_dump") else t for t in tags]
     else:
         data["tags"] = []
-    return _profile_response(db.create_profile(**data))
+    try:
+        profile = db.create_profile(**data)
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="CDP auth token already in use") from exc
+    return _profile_response(profile)
 
 
 @app.post("/api/profiles/reorder")
@@ -880,13 +909,20 @@ async def update_profile(profile_id: str, req: ProfileUpdate):
                 status_code=409,
                 detail="Stop the profile before changing: " + ", ".join(blocked),
             )
+    if "cdp_token" in data and db.cdp_token_in_use(
+        data["cdp_token"], exclude_profile_id=profile_id
+    ):
+        raise HTTPException(status_code=409, detail="CDP auth token already in use")
     if "browser_version" in data or "singbox_config_id" in data:
         _validate_profile_references(
             data.get("browser_version", current.get("browser_version")),
             data.get("singbox_config_id", current.get("singbox_config_id")),
             current=current,
         )
-    profile = db.update_profile(profile_id, **data)
+    try:
+        profile = db.update_profile(profile_id, **data)
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="CDP auth token already in use") from exc
     if not profile:
         raise HTTPException(status_code=404, detail="Profile not found")
     if "name" in data:

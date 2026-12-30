@@ -69,6 +69,47 @@ def test_profile_create_with_launch_args():
     assert p.launch_args == ["--load-extension=/tmp/ext"]
 
 
+def test_profile_create_cdp_token_blank_becomes_none():
+    assert ProfileCreate(name="Test").cdp_token is None
+    assert ProfileCreate(name="Test", cdp_token="").cdp_token is None
+    assert ProfileCreate(name="Test", cdp_token="   ").cdp_token is None
+
+
+def test_profile_create_cdp_token_valid():
+    token = "custom-token-123456"
+    assert ProfileCreate(name="Test", cdp_token=token).cdp_token == token
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "short",
+        "x" * 15,
+        "x" * 129,
+        "has space 123456",
+        "unicode-令牌-1234567890",
+        "valid-token\n12345678",
+    ],
+)
+def test_profile_create_cdp_token_invalid(token):
+    with pytest.raises(ValidationError):
+        ProfileCreate(name="Test", cdp_token=token)
+
+
+def test_profile_update_cdp_token():
+    p = ProfileUpdate(cdp_token="custom-token-123456")
+    assert p.model_dump(exclude_unset=True) == {"cdp_token": "custom-token-123456"}
+
+
+@pytest.mark.parametrize(
+    "token",
+    [None, "", "short", "x" * 129, "has space 123456", "unicode-令牌-1234567890"],
+)
+def test_profile_update_cdp_token_invalid(token):
+    with pytest.raises(ValidationError):
+        ProfileUpdate(cdp_token=token)
+
+
 def test_profile_update_launch_args():
     p = ProfileUpdate(launch_args=["--flag"])
     dumped = p.model_dump(exclude_unset=True)
@@ -194,16 +235,19 @@ def test_profile_status_response_cdp_url_stopped():
 def test_profile_response_cdp_url():
     r = ProfileResponse(
         id="abc", name="Test", fingerprint_seed=12345,
+        cdp_token="cbp_abcdefghijklmnopqrstuv",
         user_data_dir="/data/profiles/abc",
         created_at="2026-01-01T00:00:00", updated_at="2026-01-01T00:00:00",
         status="running", cdp_url="/api/profiles/abc/cdp",
     )
     assert r.cdp_url == "/api/profiles/abc/cdp"
+    assert r.cdp_token == "cbp_abcdefghijklmnopqrstuv"
 
 
 def test_profile_response_cdp_url_default_none():
     r = ProfileResponse(
         id="abc", name="Test", fingerprint_seed=12345,
+        cdp_token="cbp_abcdefghijklmnopqrstuv",
         user_data_dir="/data/profiles/abc",
         created_at="2026-01-01T00:00:00", updated_at="2026-01-01T00:00:00",
     )

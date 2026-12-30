@@ -75,6 +75,7 @@ function profileFixture(overrides: Partial<Profile> = {}): Profile {
     notes: null,
     browser_version: null,
     singbox_config_id: null,
+    cdp_token: "cbp_abcdefghijklmnopqrstuv",
     user_data_dir: "/data/profiles/profile-1",
     created_at: "",
     updated_at: "",

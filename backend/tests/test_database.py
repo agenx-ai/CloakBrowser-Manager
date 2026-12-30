@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 
 import pytest
 
 from backend import database as db
+
+_CDP_TOKEN_RE = re.compile(r"^cbp_[A-Za-z0-9_-]{22}$")
 
 
 # ── init_db ──────────────────────────────────────────────────────────────────
@@ -92,6 +95,29 @@ def test_init_db_replaces_set_google_default_with_search_engine(tmp_db: Path):
     assert "set_google_default" not in columns
 
 
+def test_init_db_backfills_unique_cdp_tokens_for_existing_profiles(tmp_db: Path):
+    with db.get_db() as conn:
+        conn.executescript("""
+            DROP TABLE profile_tags; DROP TABLE profiles;
+            CREATE TABLE profiles (id TEXT PRIMARY KEY, name TEXT NOT NULL, fingerprint_seed INTEGER NOT NULL, user_data_dir TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+            INSERT INTO profiles VALUES ('a', 'A', 1, '/data/a', 'c', 'u');
+            INSERT INTO profiles VALUES ('b', 'B', 2, '/data/b', 'c', 'u');
+        """)
+        conn.commit()
+    db.init_db()
+    first = db.get_profile("a")
+    second = db.get_profile("b")
+    assert _CDP_TOKEN_RE.fullmatch(first["cdp_token"])
+    assert _CDP_TOKEN_RE.fullmatch(second["cdp_token"])
+    assert first["cdp_token"] != second["cdp_token"]
+    with db.get_db() as conn:
+        indexes = {
+            row["name"]: row["unique"]
+            for row in conn.execute("PRAGMA index_list(profiles)").fetchall()
+        }
+    assert indexes.get("idx_profiles_cdp_token") == 1
+
+
 # ── create_profile ───────────────────────────────────────────────────────────
 
 
@@ -160,6 +186,20 @@ def test_create_profile_defaults(tmp_db: Path):
     assert p["portable_cookies"] == 1
     assert p["human_preset"] == "default"
     assert p["launch_args"] == []
+    assert _CDP_TOKEN_RE.fullmatch(p["cdp_token"])
+
+
+def test_create_and_update_profile_cdp_token(tmp_db: Path):
+    custom = "manual-token-1234567890"
+    p = db.create_profile("Custom", cdp_token=custom)
+    assert p["cdp_token"] == custom
+
+    preserved = db.update_profile(p["id"], notes="kept")
+    assert preserved["cdp_token"] == custom
+
+    updated = db.update_profile(p["id"], cdp_token="updated-token-1234567890")
+    assert updated["cdp_token"] == "updated-token-1234567890"
+    assert db.create_profile("Blank", cdp_token="")["cdp_token"] != ""
 
 
 def test_create_profile_with_launch_args(tmp_db: Path):
@@ -385,3 +425,5 @@ def test_duplicate_profile_honours_new_id(tmp_db: Path):
     assert clone["id"] == pid
     assert clone["fingerprint_seed"] == 7
     assert clone["user_data_dir"] == db.user_data_dir_for(pid)
+    assert clone["cdp_token"] != src["cdp_token"]
+    assert _CDP_TOKEN_RE.fullmatch(clone["cdp_token"])

@@ -49,6 +49,7 @@ const fakeProfile = {
   extension_paths: [],
   allow_3p_cookies: false,
   notes: null,
+  cdp_token: "cbp_abcdefghijklmnopqrstuv",
   user_data_dir: "/data/profiles/abc-123",
   created_at: "2026-01-01T00:00:00Z",
   updated_at: "2026-01-01T00:00:00Z",

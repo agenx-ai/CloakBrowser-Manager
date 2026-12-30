@@ -6,6 +6,7 @@ import asyncio
 import json
 import time
 import os
+import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -114,6 +115,65 @@ def test_update_profile_not_found(app_client: TestClient):
     assert resp.status_code == 404
 
 
+def test_profile_cdp_token_auto_generated_and_editable(app_client: TestClient):
+    created = app_client.post("/api/profiles", json={"name": "CDP Token"})
+    assert created.status_code == 201
+    profile = created.json()
+    assert re.fullmatch(r"cbp_[A-Za-z0-9_-]{22}", profile["cdp_token"])
+
+    preserved = app_client.put(
+        f"/api/profiles/{profile['id']}", json={"notes": "unchanged"}
+    )
+    assert preserved.status_code == 200
+    assert preserved.json()["cdp_token"] == profile["cdp_token"]
+
+    custom = "manual-token-1234567890"
+    updated = app_client.put(
+        f"/api/profiles/{profile['id']}", json={"cdp_token": custom}
+    )
+    assert updated.status_code == 200
+    assert updated.json()["cdp_token"] == custom
+
+
+def test_profile_cdp_token_create_blank_and_custom(app_client: TestClient):
+    blank = app_client.post("/api/profiles", json={"name": "Blank", "cdp_token": "   "})
+    assert blank.status_code == 201
+    assert re.fullmatch(r"cbp_[A-Za-z0-9_-]{22}", blank.json()["cdp_token"])
+
+    custom = "updated-token-1234567890"
+    manual = app_client.post("/api/profiles", json={"name": "Manual", "cdp_token": custom})
+    assert manual.status_code == 201
+    assert manual.json()["cdp_token"] == custom
+
+
+def test_profile_cdp_token_rejects_invalid_and_duplicate(app_client: TestClient):
+    token = "manual-token-1234567890"
+    first = app_client.post(
+        "/api/profiles", json={"name": "First", "cdp_token": token}
+    ).json()
+
+    for bad in ["short", "has space 1234567890", "x" * 129, "token-\u4ee4\u724c-12345678"]:
+        resp = app_client.post("/api/profiles", json={"name": "Bad", "cdp_token": bad})
+        assert resp.status_code == 422
+
+    duplicate = app_client.post(
+        "/api/profiles", json={"name": "Duplicate", "cdp_token": token}
+    )
+    assert duplicate.status_code == 409
+
+    second = app_client.post("/api/profiles", json={"name": "Second"}).json()
+    conflict = app_client.put(
+        f"/api/profiles/{second['id']}", json={"cdp_token": token}
+    )
+    assert conflict.status_code == 409
+
+    for bad in [None, "", "   ", "short"]:
+        resp = app_client.put(
+            f"/api/profiles/{first['id']}", json={"cdp_token": bad}
+        )
+        assert resp.status_code == 422
+
+
 def test_update_running_profile_blocks_launch_fields_and_allows_live_fields(
     app_client: TestClient,
 ):
@@ -128,6 +188,12 @@ def test_update_running_profile_blocks_launch_fields_and_allows_live_fields(
         blocked_bool = app_client.put(f"/api/profiles/{pid}", json={"humanize": False})
         assert blocked_bool.status_code == 409
         assert "humanize" in blocked_bool.json()["detail"]
+
+        blocked_token = app_client.put(
+            f"/api/profiles/{pid}", json={"cdp_token": "manual-token-1234567890"}
+        )
+        assert blocked_token.status_code == 409
+        assert "cdp_token" in blocked_token.json()["detail"]
 
         allowed = app_client.put(
             f"/api/profiles/{pid}",
@@ -1302,6 +1368,8 @@ def test_duplicate_profile_is_config_only_by_default(app_client: TestClient):
     assert clone["fingerprint_seed"] == 4242
     assert clone["proxy"] == "http://host:8080"
     assert clone["user_data_dir"] != src["user_data_dir"]
+    assert clone["cdp_token"] != src["cdp_token"]
+    assert re.fullmatch(r"cbp_[A-Za-z0-9_-]{22}", clone["cdp_token"])
     # No browser state travels with a config-only clone
     assert not Path(clone["user_data_dir"]).exists()
 

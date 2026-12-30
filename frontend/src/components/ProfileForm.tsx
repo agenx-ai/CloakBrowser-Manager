@@ -1,6 +1,7 @@
-import { Check, ChevronDown, Copy, Loader2, RotateCcw, Save, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, Code2, Copy, Loader2, RefreshCw, RotateCcw, Save, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../lib/api";
+import { copyText } from "../lib/clipboard";
 import type {
   HostOS,
   KernelInfo,
@@ -46,6 +47,24 @@ const TAG_COLORS = [
   "#ec4899", // pink
 ];
 
+const CDP_TOKEN_PATTERN = /^[\x21-\x7e]{16,128}$/;
+
+function generateCdpToken(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  const base64 = btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+  return `cbp_${base64}`;
+}
+
+function validateCdpToken(token: string): string | null {
+  return CDP_TOKEN_PATTERN.test(token)
+    ? null
+    : "CDP Auth Token must be 16-128 visible ASCII characters without spaces.";
+}
+
 export function ProfileForm({
   profile,
   hostOs,
@@ -82,6 +101,7 @@ export function ProfileForm({
     tags: [],
     browser_version: null,
     singbox_config_id: null,
+    cdp_token: "",
   });
 
   const [previewError, setPreviewError] = useState(false);
@@ -96,6 +116,9 @@ export function ProfileForm({
   const [duplicateMenuOpen, setDuplicateMenuOpen] = useState(false);
   const duplicateMenuRef = useRef<HTMLDivElement>(null);
   const duplicateTriggerRef = useRef<HTMLButtonElement>(null);
+  const [cdpCopied, setCdpCopied] = useState(false);
+  const [cdpTokenError, setCdpTokenError] = useState<string | null>(null);
+  const cdpCopyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [testingProxy, setTestingProxy] = useState(false);
   const [proxyTest, setProxyTest] = useState<ProxyTestResult | null>(null);
   const [cookieStatus, setCookieStatus] = useState<PortableCookieStatus | null>(null);
@@ -113,6 +136,7 @@ export function ProfileForm({
   useEffect(() => () => {
     clearTimeout(savedTimer.current);
     clearTimeout(resetTimer.current);
+    clearTimeout(cdpCopyTimer.current);
   }, []);
   const [tagInput, setTagInput] = useState("");
   const [tagColor, setTagColor] = useState<string | null>("#6366f1");
@@ -147,7 +171,10 @@ export function ProfileForm({
         tags: profile.tags ?? [],
         browser_version: profile.browser_version ?? null,
         singbox_config_id: profile.singbox_config_id ?? null,
+        cdp_token: profile.cdp_token,
       });
+      setCdpTokenError(null);
+      setCdpCopied(false);
     }
     // Re-fetch the preview for the newly selected profile (bust the cache).
     setPreviewError(false);
@@ -274,9 +301,22 @@ export function ProfileForm({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (readOnly || !form.name.trim()) return;
+    const rawToken = form.cdp_token ?? "";
+    let cdpToken: string | undefined;
+    if (!isEdit && !rawToken.trim()) {
+      cdpToken = undefined;
+    } else {
+      const error = validateCdpToken(rawToken);
+      if (error) {
+        setCdpTokenError(error);
+        return;
+      }
+      cdpToken = rawToken;
+    }
+    setCdpTokenError(null);
     setSaving(true);
     try {
-      await onSave(form);
+      await onSave({ ...form, cdp_token: cdpToken });
       setSaved(true);
       clearTimeout(savedTimer.current);
       savedTimer.current = setTimeout(() => setSaved(false), 1500);
@@ -355,6 +395,33 @@ export function ProfileForm({
 
   const randomizeSeed = () => {
     set("fingerprint_seed", Math.floor(Math.random() * 90000) + 10000);
+  };
+
+  const handleCdpTokenChange = (value: string) => {
+    set("cdp_token", value);
+    setCdpTokenError(null);
+  };
+
+  const randomizeCdpToken = () => {
+    set("cdp_token", generateCdpToken());
+    setCdpTokenError(null);
+  };
+
+  const handleCopyCdpInfo = () => {
+    if (!profile) return;
+    const info = [
+      "CloakBrowser Profile Info:",
+      `- Profile Name: ${profile.name}`,
+      `- Profile CDP: ${window.location.origin}/api/profiles/${profile.id}/cdp`,
+      `- Authorization: Bearer ${profile.cdp_token}`,
+    ].join("\n");
+    copyText(info)
+      .then(() => {
+        setCdpCopied(true);
+        clearTimeout(cdpCopyTimer.current);
+        cdpCopyTimer.current = setTimeout(() => setCdpCopied(false), 2000);
+      })
+      .catch((error) => console.warn("[cdp] copy failed:", error));
   };
 
   const currentResolution = Object.entries(RESOLUTION_PRESETS).find(
@@ -491,6 +558,21 @@ export function ProfileForm({
               <span>{deleting ? "Deleting..." : "Delete"}</span>
             </button>
           )}
+          {isEdit && (
+            <button
+              type="button"
+              onClick={handleCopyCdpInfo}
+              title={cdpCopied ? "Copied!" : "Copy CDP connection info"}
+              aria-label="Copy CDP connection info"
+              className="btn-secondary flex items-center justify-center px-2.5"
+            >
+              {cdpCopied ? (
+                <Check className="h-3.5 w-3.5" />
+              ) : (
+                <Code2 className="h-3.5 w-3.5" />
+              )}
+            </button>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <button type="button" onClick={onCancel} className="btn-secondary">
@@ -612,6 +694,37 @@ export function ProfileForm({
                 Auto uses the active Pro kernel. Only provisioned Pro kernels can
                 be pinned; manage them on the Kernels page.
               </p>
+            </div>
+
+            <div className="col-span-2">
+              <label htmlFor="profile-cdp-token" className="label">CDP Auth Token</label>
+              <div className="flex gap-2">
+                <input
+                  id="profile-cdp-token"
+                  className="input flex-1 font-mono text-xs"
+                  value={form.cdp_token ?? ""}
+                  onChange={(e) => handleCdpTokenChange(e.target.value)}
+                  placeholder={isEdit ? "" : "Auto-generated if left blank"}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <button
+                  type="button"
+                  onClick={randomizeCdpToken}
+                  className="btn-secondary px-2.5"
+                  title="Generate random token"
+                  aria-label="Generate random CDP token"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                </button>
+              </div>
+              {cdpTokenError ? (
+                <p role="alert" className="text-xs text-red-400 mt-1">{cdpTokenError}</p>
+              ) : (
+                <p className="text-xs text-gray-500 mt-1">
+                  Used only for this profile's CDP endpoint. Changes apply when you save.
+                </p>
+              )}
             </div>
           </div>
         </section>

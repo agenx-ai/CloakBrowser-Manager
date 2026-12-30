@@ -6,6 +6,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from backend import database as db
 
 
 # ── Fixtures ─────────────────────────────────────────────────────────────────
@@ -149,6 +152,94 @@ def test_auth_status_always_accessible(client_auth: TestClient):
     """GET /api/auth/status must work without auth (frontend bootstrap)."""
     resp = client_auth.get("/api/auth/status")
     assert resp.status_code == 200
+
+
+# ── Per-profile CDP token boundary ──────────────────────────────────────────
+
+
+def test_profile_cdp_token_authorizes_only_its_cdp_routes(client_auth: TestClient):
+    own = db.create_profile("Own")
+    other = db.create_profile("Other")
+    headers = {"Authorization": f"Bearer {own['cdp_token']}"}
+
+    # Auth passes for the profile's own CDP routes (stopped → 404, not 401).
+    assert client_auth.get(
+        f"/api/profiles/{own['id']}/cdp", headers=headers
+    ).status_code == 404
+    for suffix in ("/cdp/json/version", "/cdp/json/list"):
+        assert client_auth.get(
+            f"/api/profiles/{own['id']}{suffix}", headers=headers
+        ).status_code == 404
+
+    # The same token is rejected for other profiles and every admin route.
+    assert client_auth.get(
+        f"/api/profiles/{other['id']}/cdp", headers=headers
+    ).status_code == 401
+    for path in (
+        "/api/profiles",
+        f"/api/profiles/{own['id']}",
+        f"/api/profiles/{own['id']}/status",
+        "/api/status",
+    ):
+        assert client_auth.get(path, headers=headers).status_code == 401
+    assert client_auth.post(
+        "/api/auth/login", json={"token": own["cdp_token"]}
+    ).status_code == 401
+
+
+def test_profile_cdp_token_rotation_invalidates_old_token(client_auth: TestClient):
+    profile = db.create_profile("Rotate")
+    old_token = profile["cdp_token"]
+    new_token = "updated-token-1234567890"
+    db.update_profile(profile["id"], cdp_token=new_token)
+
+    assert client_auth.get(
+        f"/api/profiles/{profile['id']}/cdp",
+        headers={"Authorization": f"Bearer {old_token}"},
+    ).status_code == 401
+    assert client_auth.get(
+        f"/api/profiles/{profile['id']}/cdp",
+        headers={"Authorization": f"Bearer {new_token}"},
+    ).status_code == 404
+
+
+def test_profile_cdp_token_not_accepted_as_cookie(client_auth: TestClient):
+    profile = db.create_profile("Cookie")
+    client_auth.cookies.set("auth_token", profile["cdp_token"])
+    resp = client_auth.get(f"/api/profiles/{profile['id']}/cdp")
+    assert resp.status_code == 401
+
+
+def test_global_token_still_authorizes_cdp(client_auth: TestClient):
+    profile = db.create_profile("Global")
+    resp = client_auth.get(
+        f"/api/profiles/{profile['id']}/cdp",
+        headers={"Authorization": "Bearer test-secret"},
+    )
+    assert resp.status_code == 404
+
+
+def test_profile_cdp_token_websocket_auth(client_auth: TestClient):
+    profile = db.create_profile("CDP WS")
+    path = f"/api/profiles/{profile['id']}/cdp"
+
+    with pytest.raises(WebSocketDisconnect) as unauthorized:
+        with client_auth.websocket_connect(path):
+            pass
+    assert unauthorized.value.code == 4401
+
+    headers = {"Authorization": f"Bearer {profile['cdp_token']}"}
+    with pytest.raises(WebSocketDisconnect) as authorized:
+        with client_auth.websocket_connect(path, headers=headers):
+            pass
+    assert authorized.value.code == 4004
+
+    with pytest.raises(WebSocketDisconnect) as page_authorized:
+        with client_auth.websocket_connect(
+            f"{path}/devtools/page/page-id", headers=headers
+        ):
+            pass
+    assert page_authorized.value.code == 4004
 
 
 # ── SPA route must not read files outside FRONTEND_DIR ───────────────────────

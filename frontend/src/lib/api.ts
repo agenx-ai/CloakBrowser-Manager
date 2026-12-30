@@ -46,6 +46,7 @@ export interface Profile {
   notes: string | null;
   browser_version: string | null;
   singbox_config_id: string | null;
+  cdp_token: string;
   user_data_dir: string;
   created_at: string;
   updated_at: string;
@@ -94,6 +95,7 @@ export interface ProfileCreateData {
   tags?: { tag: string; color: string | null }[];
   browser_version?: string | null;
   singbox_config_id?: string | null;
+  cdp_token?: string | null;
 }
 
 export interface PortableCookieStatus {
